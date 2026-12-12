@@ -1,0 +1,5 @@
+# Threat model
+
+Protect provider-native credentials, personal profiles, seat metadata, and unrelated applications from cross-seat disclosure, accidental writes, and erroneous shutdown. The dashboard and launcher run as the signed-in Windows user. The user chooses trusted executables and controls provider sign-in. Provider processes and configurations can execute code as that same user. Separate profile directories therefore reduce accidental state sharing and do not resist a malicious same-user process or Windows administrator.
+
+Reject path aliases and reparse points at managed boundaries. Keep credentials in provider-controlled stores inside the private runtime when supported. Prevent shell interpolation, inherited API credential variables, and shared executable asset deployment by default. Verify process ownership with kernel job membership. Log bounded event codes without provider responses or filesystem contents. Treat imported data as untrusted and show unavailable capabilities explicitly.
