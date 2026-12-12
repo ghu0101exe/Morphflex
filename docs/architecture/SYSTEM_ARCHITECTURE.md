@@ -19,3 +19,5 @@ Runtime storage is outside version control. The root defaults to `D:\Morphflex\r
 ## v0.2.0 native fleet controls
 
 Keep the full WPF dashboard and independent launcher. The optional resident Tray Agent owns only Windows notification-area, flyout and lifecycle behavior. When it needs application state or an explicitly requested operation, it starts the transient .NET Tray Bridge over private anonymous pipes. The bridge shares the registry, quota, and owned session boundaries with the dashboard. A dashboard process does not remain resident for Tray Mode. See [ADR 0002](../adr/0002-optional-tray-and-local-bridge.md) and the [shared contract](TRAY_PROTOCOL.md).
+
+Build the bridge from the pinned Core source in an independent checkout and integrate through a sibling executable. The [integration guide](TRAY-INTEGRATION.md) identifies executable discovery, data owners, request examples, and client failure behavior.

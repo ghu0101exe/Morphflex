@@ -14,7 +14,8 @@ Each frame starts with a 4-byte unsigned little-endian payload length, followed 
 |---|---|---|
 | `snapshot` | `includeResources` optional boolean, defaults false | `capturedAt`, fleet counts, `seats`, `preferences`, and optional `resources` |
 | `refresh` | None. Invoke only after explicit user action | `results` containing affected seat IDs and safe status codes. Refreshes supported active accounts in a bounded batch |
-| `previewHibernate` | None | `sessions` with seat ID, session ID, alias and state. Show these exact sessions for review |
+| `previewHibernate` | None | `sessions` with seat ID, session ID, alias, state, `activity` and `supportsGracefulClose`. Show these exact sessions for review |
+| `activationTarget` | `target` object with the current `seatId` and `sessionId` from a row | `status`. When available, `windowHandle` and `processStartFileTime` are decimal strings, and `processId` is an integer |
 | `hibernate` | `reviewed` array of `seatId` and `sessionId` pairs selected in the explicit review | `results` containing seat ID, session ID, and status. A replacement session is skipped |
 | `setPreferences` | `preferences` object with any of `privacyMode`, `closeBehavior`, and `startAtSignIn` | Updated preferences. Default privacy is on, close behavior is `close`, startup is off. Close variants are `close`, `tray`, and `ask` |
 
@@ -25,6 +26,16 @@ Examples:
 {"version":1,"operation":"setPreferences","preferences":{"privacyMode":true,"closeBehavior":"ask"}}
 ```
 
-A seat includes its immutable `seatId`, alias, badge and color, display name, provider, optional subscription, lifecycle state, and quota buckets. Use `state=standby` when the registry has no active session. An unknown lifecycle is not standby. Buckets contain product/window, nullable `remaining`, `resetAt`, `observedAt`, `source` and `stale`. Compute the visible countdown from `resetAt` locally. The summary exposes `knownQuotaSeats` and nullable `lowQuotaSeats`. Stale or missing readings do not enter the low-quota count. A fresh remaining reading at or below 20% is low. Optional resource samples separate the bridge's own working set from the measured sum for owned jobs. Partial or absent values require explicit labels. The resident client owns measurement of its own process. Dashboard measurement remains separate.
+A seat includes its immutable `seatId`, alias, badge and color, display name, provider, optional subscription, lifecycle state, nullable `sessionId`, `refreshPending`, `identityWarning`, and `quota`. Use `state=standby` when the registry has no active session. An unknown lifecycle is not standby. Buckets contain product/window, nullable `remaining`, `resetAt`, `observedAt`, `source` and `stale`. The response carries up to 16 recent buckets per seat and reports `omittedQuotaBuckets`. Compute the countdown from `resetAt` locally. The summary exposes `registeredSeats`, `runningSeats`, `standbySeats`, `knownQuotaSeats`, and nullable `lowQuotaSeats`. Stale or missing readings do not enter the low-quota count. A fresh remaining reading at or below 20% is low.
+
+`resources` contains `bridgeWorkingSetBytes`, nullable `managedWorkingSetBytes`, `measuredJobs`, `activeJobs`, and `complete`. Partial or absent values require explicit labels. The resident client measures its own process and may show a separate dashboard measurement. Owned-job sums can include shared pages more than once.
 
 The client uses seat aliases by default. The wire never exports account email, provider subject, raw account ID, credential material, or provider filesystem paths. Preference writes change runtime configuration only. Applying the opt-in startup setting or dashboard close behavior is part of the client lifecycle. A stale or inapplicable hibernation request is skipped using the central ownership service. No operation forces a stop or impersonates an interactive confirmation.
+
+The bridge reports hibernation activity as `unknown` because current adapters cannot establish whether the user has unsaved work. The review must make this visible. The service skips unverified ownership, changed sessions, and sessions still launching. Adapters without graceful-close support report `close-in-provider`.
+
+For activation, the bridge returns only a visible window from the matching live Windows job. The client rechecks the HWND owner and process creation time immediately before invoking documented foreground activation on the user click. It should discard a changed or unverified target. HWND delivery does not establish a Taskbar grouping capability.
+
+Close the request pipe after writing a frame and drain the response asynchronously. The bridge operation deadline is 65 seconds and the response write deadline is 5 seconds. The parent should use an independent watchdog. Long batches may have applied some operations before a timeout, so reload a snapshot before retrying. Quota refresh permits two provider operations across processes within the runtime and one operation per account. The gate uses handle lifetime under the private runtime root, so aborted processes release their slots.
+
+For fixture development, use the reproducible [core test and benchmark instructions](../testing/V0.2-TRAY-CORE-REPORT.md).

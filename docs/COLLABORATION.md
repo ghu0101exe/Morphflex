@@ -12,6 +12,8 @@ The feature branches start at the foundation merge. Each developer commits to th
 
 For v0.2.0, use the [native fleet requirements](requirements/V0.2-NATIVE-FLEET.md), [backlog and source ownership](BACKLOG.md), [shared tray protocol](architecture/TRAY_PROTOCOL.md), and [acceptance matrix](testing/V0.2-TRAY-ACCEPTANCE.md). The [Developer A](handoff/DEVELOPER-A.md) and [Developer B](handoff/DEVELOPER-B.md) packages cover their branch-specific responsibilities.
 
+Use the [official branding requirements](requirements/BRANDING.md) on Windows surfaces. Developer B's branch contains the [canonical onboarding package](handoff/DEVELOPER-B-ONBOARDING.md) and [Core Bridge integration guide](architecture/TRAY-INTEGRATION.md). Build Developer A's pinned bridge separately while the Core feature is under review.
+
 ## Developer B
 
 ```powershell

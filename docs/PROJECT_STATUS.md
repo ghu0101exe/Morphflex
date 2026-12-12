@@ -1,5 +1,9 @@
 # Project status
 
+## Developer B readiness
+
+The Windows integration baseline includes the v0.2 requirements, shared wire contract and official branding clarification. Developer A retains Core ownership on `feat/core-performance`. Developer B builds the bridge separately from `45752d9` and verifies it through the shared transport fixture. The [onboarding package](handoff/DEVELOPER-B-ONBOARDING.md) gives the exact commands and issue ownership. The [readiness audit](testing/DEVELOPER-B-READINESS.md) records the branch ancestry, build and test results. Production Tray Agent, Quick Fleet Flyout, real Explorer restart, and Windows 11 validation remain open.
+
 Phase 10 produced an unsigned evaluation release. MORPHFLEX 0.1.0 has a working dashboard and portable launcher, private SQLite registry, per-seat browser and CLI directories, owned Windows sessions, an explicit quota refresh workflow, manual observations, versioned shared assets, and English and Vietnamese localization.
 
 - Architecture uses C#, .NET 10, WPF, OS SQLite, and documented Windows job and Shell Link APIs. See [ADR 0001](adr/0001-windows-stack.md) and the [security model](security/SECURITY_MODEL.md).
