@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+**/.vs/
+.tooling/
+runtime/
+artifacts/
+TestResults/
+*.sqlite*
+*.db*
+*.user
+*.log
+.env*
+auth.json
+credentials.json
+*token*.json

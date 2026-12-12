@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>Morphflex</AssemblyName>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>../../assets/icons/Morphflex.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Morphflex.Platform/Morphflex.Platform.csproj" />
+    <Resource Include="../../assets/icons/Morphflex-128.png" Link="Brand.png" />
+    <EmbeddedResource Include="Strings/*.json" LogicalName="Morphflex.Strings.%(Filename).json" />
+  </ItemGroup>
+</Project>
