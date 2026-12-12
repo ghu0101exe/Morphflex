@@ -27,7 +27,6 @@ public sealed class RegistryStore
                 CREATE UNIQUE INDEX active_seat ON sessions(seat) WHERE active=1;
                 CREATE TABLE quotas(id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                     source TEXT NOT NULL, json TEXT NOT NULL);
-                CREATE TABLE assets(id TEXT NOT NULL, version INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(id,version));
                 PRAGMA user_version=1;
                 """);
             return 0;
@@ -46,16 +45,21 @@ public sealed class RegistryStore
     private static IReadOnlyList<T> Read<T>(Sqlite db, string query, params string?[] args) =>
         db.Query(query, args).Select(value => JsonSerializer.Deserialize<T>(value, RuntimePaths.Json)!).ToArray();
 
-    public Catalog Catalog(bool activeSessionsOnly = false)
+    public Catalog Catalog(bool activeSessionsOnly = false, bool latestSessionPerSeat = false)
     {
         using var db = Open();
         db.Script("BEGIN;");
+        const string rankedSessions = """
+            WITH ranked AS (SELECT json,
+                ROW_NUMBER() OVER (PARTITION BY seat ORDER BY active DESC, started DESC, id DESC) AS per_seat,
+                ROW_NUMBER() OVER (ORDER BY active DESC, started DESC, id DESC) AS recent FROM sessions)
+            """;
         return new(Read<Seat>(db, "SELECT json FROM seats ORDER BY alias"),
             Read<Account>(db, "SELECT json FROM accounts ORDER BY provider"),
             Read<QuotaBucket>(db, "SELECT json FROM quotas"),
-            Read<Session>(db, activeSessionsOnly
-                ? "SELECT json FROM sessions WHERE active=1 ORDER BY started DESC"
-                : "SELECT json FROM sessions ORDER BY active DESC, started DESC LIMIT 2000"));
+            Read<Session>(db, activeSessionsOnly ? "SELECT json FROM sessions WHERE active=1 ORDER BY started DESC" :
+                rankedSessions + (latestSessionPerSeat ? " SELECT json FROM ranked WHERE per_seat=1" :
+                    " SELECT json FROM ranked WHERE per_seat=1 OR recent<=2000 ORDER BY recent")));
     }
 
     public Seat? Seat(Guid id)
@@ -102,7 +106,8 @@ public sealed class RegistryStore
             var old = Seat(seat.Id);
             var sameProfile = old?.Adapter == seat.Adapter && old.AccountId == seat.AccountId;
             if (old is not null && !sameProfile &&
-                new[] { "home", "browser", "ide" }.Any(x => Directory.Exists(Paths.At("seats", Id(seat.Id), x))))
+                (Directory.Exists(Paths.BrowserDirectory(seat.Id)) ||
+                 new[] { "home", "ide" }.Any(x => Directory.Exists(Paths.At("seats", Id(seat.Id), x)))))
                 throw new InputException("Create a new seat for another adapter or account when the current seat has a profile.");
             seat = seat with { Authentication = sameProfile ? old?.Authentication : null };
             Paths.SeatDirectory(seat.Id);
@@ -131,6 +136,25 @@ public sealed class RegistryStore
 
     public void WriteSeatManifest(Seat seat) => RuntimePaths.WriteJson(Paths.At("seats", Id(seat.Id), "seat.json"),
         new { schema = 1, seat.Id, seat.Alias, seat.Provider, seat.Adapter, seat.Updated });
+
+    public Seat UpdateAppearance(Guid id, string alias, string badge, string badgeColor, SeatAppearance? appearance) =>
+        Paths.Locked(() =>
+        {
+            var current = Seat(id) ?? throw new InputException("Seat not found.");
+            var seat = current with
+            {
+                Alias = alias, Badge = badge, BadgeColor = badgeColor, Appearance = appearance,
+                Updated = DateTimeOffset.UtcNow
+            };
+            Rules.ValidateSeat(seat);
+            if (appearance?.IconKey is { } key && !File.Exists(Paths.At("seats", Id(id), "icons", key + ".png")))
+                throw new InputException("The imported seat icon could not be found.");
+            using var db = Open();
+            db.Execute("UPDATE seats SET alias=?, json=? WHERE id=?", seat.Alias, Pack(seat), Id(id));
+            WriteSeatManifest(seat);
+            Audit("seat-appearance-saved");
+            return seat;
+        });
 
     public void RemoveSeat(Guid id) => Paths.Locked(() =>
     {
@@ -184,7 +208,7 @@ public sealed class RegistryStore
     public void SaveSession(Session session)
     {
         using var db = Open();
-        var active = session.State is SessionState.Launching or SessionState.Running or SessionState.Stopping or SessionState.Unknown;
+        var active = FleetState.IsActive(session);
         db.Execute("""
             INSERT INTO sessions(id,seat,active,started,json) VALUES(?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET active=excluded.active,json=excluded.json
@@ -254,34 +278,6 @@ public sealed class RegistryStore
         INSERT INTO quotas(id,account,source,json) VALUES(?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET json=excluded.json WHERE quotas.account=excluded.account AND quotas.source=excluded.source
         """, Id(quota.Id), Id(quota.AccountId), quota.Source.ToString(), Pack(quota));
-
-    public IReadOnlyList<SharedAsset> Assets()
-    {
-        using var db = Open();
-        return Read<SharedAsset>(db, """
-            SELECT a.json FROM assets a
-            WHERE a.version=(SELECT MAX(b.version) FROM assets b WHERE b.id=a.id) ORDER BY a.id
-            """);
-    }
-
-    public IReadOnlyList<SharedAsset> AssetVersions(Guid id)
-    {
-        using var db = Open();
-        return Read<SharedAsset>(db, "SELECT json FROM assets WHERE id=? ORDER BY version DESC", Id(id));
-    }
-
-    public SharedAsset SaveAsset(SharedAsset asset, int expectedVersion)
-    {
-        using var db = Open();
-        return db.Transaction(() =>
-        {
-            var version = int.Parse(db.Query("SELECT IFNULL(MAX(version),0) FROM assets WHERE id=?", Id(asset.Id)).Single());
-            if (version != expectedVersion) throw new InputException("The asset changed. Reload its latest version before saving.");
-            asset = asset with { Version = checked(version + 1) };
-            db.Execute("INSERT INTO assets(id,version,json) VALUES(?,?,?)", Id(asset.Id), asset.Version.ToString(), Pack(asset));
-            return asset;
-        });
-    }
 
     public Settings LoadSettings()
     {

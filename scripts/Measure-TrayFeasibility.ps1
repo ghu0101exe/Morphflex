@@ -3,7 +3,8 @@ param([string]$Dashboard, [ValidateRange(1, 10)][int]$IdleSeconds = 2)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$run = Join-Path $root ('.tooling/tray-feasibility/' + [Guid]::NewGuid().ToString('N'))
+. (Join-Path $PSScriptRoot 'LocalPaths.ps1')
+$run = Join-Path $morphflexTestRoot ('tray-feasibility/' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run -Force | Out-Null
 $locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vs = & $locator -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath

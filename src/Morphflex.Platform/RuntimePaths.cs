@@ -15,8 +15,7 @@ public sealed class RuntimePaths
 
     public RuntimePaths(string? root = null)
     {
-        Root = Absolute(root ?? Environment.GetEnvironmentVariable("MORPHFLEX_ROOT") ??
-            @"D:\Morphflex\runtime");
+        Root = Absolute(root ?? Environment.GetEnvironmentVariable("MORPHFLEX_ROOT") ?? DefaultRoot());
         if (Root == Path.GetPathRoot(Root) || new DriveInfo(Path.GetPathRoot(Root)!).DriveType != DriveType.Fixed)
             throw new InputException("Choose a dedicated folder on a fixed local drive.");
         var me = WindowsIdentity.GetCurrent().User ?? throw new InputException("Windows user identity is unavailable.");
@@ -45,6 +44,14 @@ public sealed class RuntimePaths
     }
 
     public string Root { get; }
+    public string RuntimeScope => scope;
+
+    private static string DefaultRoot()
+    {
+        const string installedData = @"D:\Morphflex_Data";
+        if (Directory.Exists(installedData)) return Path.Combine(installedData, "runtime");
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MorphflexRuntime");
+    }
 
     public string At(params string[] parts)
     {
@@ -70,6 +77,13 @@ public sealed class RuntimePaths
 
     public string SeatDirectory(Guid seatId, params string[] parts) =>
         DirectoryAt(["seats", seatId.ToString("N"), .. parts]);
+
+    public string BrowserDirectory(Guid seatId)
+    {
+        // Keep installed profiles in place. Chromium can include the directory leaf in its Windows identity.
+        string legacy = At("seats", seatId.ToString("N"), "browser");
+        return Directory.Exists(legacy) ? legacy : At("seats", seatId.ToString("N"), $"mf-{seatId:N}");
+    }
 
     public string JobName(Guid session) => $"Local\\Morphflex.Job.{scope}.{session:N}";
 

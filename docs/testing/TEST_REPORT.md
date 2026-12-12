@@ -1,6 +1,6 @@
 # Test report
 
-The latest Developer A verification is recorded in the [alpha.2 acceptance report](ACCEPTANCE_REPORT.md#v020-alpha2-developer-a-evaluation). The results below describe the original 0.1.0 release.
+The latest Developer A verification is recorded in the [alpha.3 acceptance report](ACCEPTANCE_REPORT.md#v020-alpha3-dashboard-redesign). The results below describe the original 0.1.0 release.
 
 Release builds use the x64 .NET 10 SDK. The solution compiles with warnings treated as errors. The automated suite exercises domain and quota models, path validation, registry migration and persistence, concurrency, profile lifecycle, launch arguments, audit redaction, asset versioning and rollback, and Shell Link creation.
 

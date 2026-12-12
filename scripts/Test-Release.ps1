@@ -4,7 +4,8 @@ param([Parameter(Mandatory)][string]$Archive, [string]$TestExecutable, [switch]$
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $archive = (Resolve-Path -LiteralPath $Archive).Path
-$fixture = Join-Path $root ('.tooling/release-smoke/' + [Guid]::NewGuid().ToString('N'))
+. (Join-Path $PSScriptRoot 'LocalPaths.ps1')
+$fixture = Join-Path $morphflexTestRoot ('release-smoke/' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture -Force | Out-Null
 $extracted = Join-Path $fixture 'extracted'
 Expand-Archive -LiteralPath $archive -DestinationPath $extracted

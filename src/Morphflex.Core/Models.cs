@@ -10,7 +10,6 @@ public enum Capability
 public enum AccountState { Unverified, Authenticated, SignedOut, ReauthenticationRequired, Unavailable }
 public enum SessionState { Launching, Running, Stopping, Stopped, Failed, Unknown }
 public enum QuotaSource { Unknown, Manual, Official, SupportedLocalMetadata }
-public enum AssetKind { Prompts, Rules, Skills, Mcp }
 
 public sealed record Provider(string Id, string Name);
 public sealed record AdapterInfo(string Id, string Provider, string Name, Capability Capabilities);
@@ -20,7 +19,8 @@ public sealed record Account(Guid Id, string Provider, string DisplayName, strin
 public sealed record Seat(Guid Id, string Alias, string Name, string Provider, string Adapter, Guid? AccountId,
     string? WorkingDirectory, string? Executable, string? Url, string[] Arguments, string[] Tags,
     string Badge, string BadgeColor, DateTimeOffset Created, DateTimeOffset Updated, bool Archived = false,
-    SeatAuthentication? Authentication = null);
+    SeatAuthentication? Authentication = null, SeatAppearance? Appearance = null);
+public sealed record SeatAppearance(bool ShowBadge = false, string? Border = null, string? Accent = null, string? IconKey = null);
 public sealed record SeatAuthentication(AccountState State, DateTimeOffset Observed, string Evidence, bool IdentityMismatch = false);
 
 public sealed record Session(Guid Id, Guid SeatId, string Adapter, string ProjectPath, SessionState State,
@@ -37,8 +37,6 @@ public sealed record QuotaBucket(Guid Id, Guid AccountId, string Product, string
     public TimeSpan? UntilReset(DateTimeOffset now) => Reset is { } reset ? TimeSpan.FromTicks(Math.Max(0, (reset - now).Ticks)) : null;
 }
 
-public sealed record SharedAsset(Guid Id, string Name, AssetKind Kind, int Version, string Body,
-    string Sha256, string[] Tags, string[] Adapters, DateTimeOffset Updated);
 public sealed record Settings(string Language = "en", bool Compact = false, bool ShowUsed = false);
 public sealed record ResourceSample(int ProcessCount, long WorkingSet, long PrivateBytes, TimeSpan Cpu, bool Complete);
 public sealed record StopReport(string Status, ResourceSample? Before, ResourceSample? After);

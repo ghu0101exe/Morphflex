@@ -1,21 +1,32 @@
 [CmdletBinding()]
-param([string]$Dotnet = 'dotnet', [string]$Version = '0.1.0', [switch]$IncludeTrayBridge)
+param([string]$Dotnet = 'dotnet', [Parameter(Mandatory)][string]$Version,
+    [string]$SnapshotId, [string]$ReleaseRoot = 'D:\Morphflex_Backup\releases',
+    [string]$BuildRoot = 'D:\Morphflex_Data\development-cache\publish',
+    [switch]$IncludeTrayBridge, [switch]$IncludeNativeTray)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$') { throw 'Invalid release version.' }
 $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
-$release = Join-Path $root "artifacts/release/$Version-$stamp"
+$releaseId = "$Version-$stamp"
+$release = Join-Path $ReleaseRoot $releaseId
 $payload = Join-Path $release 'Morphflex-win-x64'
-$buildOutput = Join-Path $root ".tooling/publish/$Version-$stamp"
+$buildOutput = Join-Path $BuildRoot $releaseId
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 
 $projects = @('Morphflex.App', 'Morphflex.Launcher')
-if ($IncludeTrayBridge) { $projects += 'Morphflex.TrayBridge' }
+if ($IncludeTrayBridge -or $IncludeNativeTray) { $projects += 'Morphflex.TrayBridge' }
 foreach ($project in $projects) {
     & $Dotnet publish (Join-Path $root "src/$project") -o $payload -c Release --self-contained false `
-        --artifacts-path $buildOutput --disable-build-servers "-p:Version=$Version" -p:DebugType=None
+        --artifacts-path $buildOutput --disable-build-servers "-p:Version=$Version" "-p:InformationalVersion=$releaseId" -p:DebugType=None
     if ($LASTEXITCODE -ne 0) { throw "Publishing $project failed with exit code $LASTEXITCODE." }
+}
+
+if ($IncludeNativeTray) {
+    $trayBuild = Join-Path $buildOutput 'native-tray'
+    & (Join-Path $PSScriptRoot 'Build-NativeTray.ps1') -OutputDirectory $trayBuild | Out-Host
+    Copy-Item -LiteralPath (Join-Path $trayBuild 'Morphflex.Tray.exe') -Destination $payload
+    Copy-Item -LiteralPath (Join-Path $root 'src/Morphflex.Tray/vendor/LICENSE') -Destination (Join-Path $payload 'LICENSE-PicoJSON.txt')
 }
 
 $iconFolder = Join-Path $payload 'assets'
@@ -40,6 +51,8 @@ $entries = @(Get-ChildItem -LiteralPath $payload -File -Recurse | Sort-Object Fu
 $archive = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 [ordered]@{
     version = $Version
+    releaseId = $releaseId
+    sourceSnapshotId = $SnapshotId
     platform = 'win-x64'
     runtime = '.NET 10 Desktop Runtime x64'
     deployment = 'framework-dependent'

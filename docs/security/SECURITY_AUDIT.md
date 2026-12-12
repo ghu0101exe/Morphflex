@@ -1,5 +1,13 @@
 # Security audit
 
+## Local-only transition
+
+The public audit checked four branches, the open draft pull request and its text surfaces, and the public references available at migration. Ten publicly reachable commits and 160 source blobs had no matched sensitive-file paths, provider-authentication indicators, or private email patterns in file contents. The public commit headers contain ordinary author-address metadata. The checked endpoints exposed zero release packages, tags, and Actions artifacts.
+
+The local audit checked 14 local, reflog and public commits and all 292 Git blobs present at audit time. It also checked the index and working source. No provider-authentication content or runtime-data paths were found. The authenticated acceptance runtime contained provider credential stores, browser profile stores and one provider login log in private storage. The audit inventoried file types and counts without opening credential contents. Live visual evidence stays in the private data root.
+
+The pre-transition source snapshot is `0.2.0-alpha.5-20261212T153202124Z`. Git metadata and a verified recovery bundle are in `D:\Morphflex_Backup\history\morphflex-git-20261212T153256108Z`. The archived history passed a full object check, and the source root resolves outside Git. [Public repository](https://github.com/ghu0101exe/Morphflex)
+
 The release scope includes app-owned filesystem paths, SQLite inputs, process creation and graceful closure, provider identity and quota protocol parsing, Shell Links, and shared asset deployment.
 
 - Argument tests use spaces, quotes, a trailing backslash and shell metacharacters and verify what the fixture child actually receives.

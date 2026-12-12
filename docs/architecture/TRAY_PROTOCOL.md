@@ -1,6 +1,8 @@
 # Tray bridge protocol v1
 
-Developer A owns the bridge and wire compatibility. Developer B owns the resident client and click, focus, preference application, and actual window activation. The client may use recorded synthetic frames before the bridge lands.
+The bridge and resident native client share the product workstream. The client owns Windows click handling, focus, startup, and activation. The bridge owns sanitized projections and reviewed session operations.
+
+The Win32 client vendors PicoJSON 1.3.0 under its two-clause BSD license. The upstream header at revision `25fc213cca61ea22b3c2e4db8def9927562ba5f7` has SHA-256 `5ddf7276d04926da7be243e7af49258e78cc27278ee9097ba45b942c7a6b5f9d`. The portable package carries the license beside `Morphflex.Tray.exe`.
 
 ## Transport
 
@@ -17,18 +19,20 @@ Each frame starts with a 4-byte unsigned little-endian payload length, followed 
 | `previewHibernate` | None | `sessions` with seat ID, session ID, alias, state, `activity` and `supportsGracefulClose`. Show these exact sessions for review |
 | `activationTarget` | `target` object with the current `seatId` and `sessionId` from a row | `status`. When available, `windowHandle` and `processStartFileTime` are decimal strings, and `processId` is an integer |
 | `hibernate` | `reviewed` array of `seatId` and `sessionId` pairs selected in the explicit review | `results` containing seat ID, session ID, and status. A replacement session is skipped |
-| `setPreferences` | `preferences` object with any of `privacyMode`, `closeBehavior`, and `startAtSignIn` | Updated preferences. Default privacy is on, close behavior is `close`, startup is off. Close variants are `close`, `tray`, and `ask` |
+| `setPreferences` | `preferences` object with any of `privacyMode`, `closeBehavior`, `startAtSignIn`, and `mode` | Modes are `launcherOnly`, `lightweightTray`, and `dashboardOnly`. New defaults are Launcher Only, privacy on, close behavior `close`, and startup off. Close variants are `close`, `tray`, and `ask`. The Tray honors close and startup options only in Lightweight Tray. |
 
 Examples:
 
 ```json
 {"version":1,"operation":"snapshot","includeResources":true}
-{"version":1,"operation":"setPreferences","preferences":{"privacyMode":true,"closeBehavior":"ask"}}
+{"version":1,"operation":"setPreferences","preferences":{"mode":"lightweightTray","privacyMode":true,"closeBehavior":"ask"}}
 ```
 
-A seat includes its immutable `seatId`, alias, badge and color, display name, provider, optional subscription, lifecycle state, nullable `sessionId`, `refreshPending`, `identityWarning`, and `quota`. Use `state=standby` when the registry has no active session. An unknown lifecycle is not standby. Buckets contain product/window, nullable `remaining`, `resetAt`, `observedAt`, `source` and `stale`. The response carries up to 16 recent buckets per seat and reports `omittedQuotaBuckets`. Compute the countdown from `resetAt` locally. The summary exposes `registeredSeats`, `runningSeats`, `standbySeats`, `knownQuotaSeats`, and nullable `lowQuotaSeats`. Stale or missing readings do not enter the low-quota count. A fresh remaining reading at or below 20% is low.
+A seat includes its immutable `seatId`, alias, badge and color, display name, provider, optional subscription, operational state, nullable active `sessionId`, `refreshPending`, `identityWarning`, and `quota`. The Core gives active job states precedence. Idle seats can be `standby`, `unavailable` for an unsupported adapter, `failed` after an owned launch failure, or `authenticationRequired` after a verified signed-out observation. A running process stays `running` during provider sign-in. A failed quota request does not change the operational state by itself. `registeredSeats` equals `runningSeats + standbySeats + otherSeats`. `activeSessions` counts active, non-archived rows separately for exact-session actions.
 
-`resources` contains `bridgeWorkingSetBytes`, nullable `managedWorkingSetBytes`, `measuredJobs`, `activeJobs`, and `complete`. Partial or absent values require explicit labels. The resident client measures its own process and may show a separate dashboard measurement. Owned-job sums can include shared pages more than once.
+Buckets contain product/window, nullable `remaining`, `resetAt`, `observedAt`, `source`, and `stale`. The response carries up to 16 recent buckets per seat and reports `omittedQuotaBuckets`. Compute the countdown from `resetAt` locally. Stale or missing readings do not enter the nullable `lowQuotaSeats` count. A fresh remaining reading at or below 20% is low.
+
+`resources` contains `bridgeWorkingSetBytes`, nullable `managedWorkingSetBytes`, `measuredJobs`, `activeJobs`, and `complete`. Partial or absent values require explicit labels. The resident client measures its own process and may show a separate dashboard measurement. Owned-job sums can include shared pages more than once. Alpha.4 adds `registeredAccounts` and `language` as optional snapshot fields for the resident display.
 
 The client uses seat aliases by default. The wire never exports account email, provider subject, raw account ID, credential material, or provider filesystem paths. Preference writes change runtime configuration only. Applying the opt-in startup setting or dashboard close behavior is part of the client lifecycle. A stale or inapplicable hibernation request is skipped using the central ownership service. No operation forces a stop or impersonates an interactive confirmation.
 

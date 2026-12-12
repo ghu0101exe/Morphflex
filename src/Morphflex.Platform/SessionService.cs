@@ -10,18 +10,30 @@ public sealed class SessionService(RegistryStore store, Adapters adapters)
     public Session SignInCodex(Guid seatId, bool deviceCode, CancellationToken token = default) =>
         LaunchCore(seatId, deviceCode, token);
 
-    private Session LaunchCore(Guid seatId, bool? signInDeviceCode, CancellationToken token) => store.Paths.Locked(() =>
+    public Session LaunchCodexProject(Guid seatId, string project, bool resume, CancellationToken token = default) =>
+        LaunchCore(seatId, null, token, RuntimePaths.Absolute(project), resume);
+
+    private Session LaunchCore(Guid seatId, bool? signInDeviceCode, CancellationToken token,
+        string? codingProject = null, bool resume = false) => store.Paths.Locked(() =>
     {
         var seat = store.Seat(seatId) ?? throw new InputException("Seat not found.");
         if (seat.Archived) throw new InputException("Restore the archived seat before launching.");
+        if (codingProject is not null)
+        {
+            if (seat.Adapter != "codex-cli") throw new InputException("Choose a Codex CLI environment for local coding.");
+            seat = seat with { WorkingDirectory = codingProject };
+        }
         if (store.Active(seatId) is { } existing && Reconcile(existing).State is SessionState.Running or SessionState.Stopping or SessionState.Unknown)
         {
             if (signInDeviceCode.HasValue) throw new InputException("Close the seat terminal before opening a Codex sign-in session.");
+            if (codingProject is not null) throw new InputException("Close or activate the existing Codex terminal before opening another project.");
             return store.Active(seatId)!;
         }
 
         token.ThrowIfCancellationRequested();
+        using var signInCheck = seat.Adapter == "codex-cli" ? CheckBrowserSignIn(seat.Id) : null;
         var plan = signInDeviceCode is { } deviceCode ? adapters.PlanCodexSignIn(seat, deviceCode) : adapters.Plan(seat);
+        if (resume) plan = plan with { Arguments = [.. plan.Arguments, "resume"] };
         var id = Guid.NewGuid();
         var session = new Session(id, seatId, seat.Adapter, plan.WorkingDirectory, SessionState.Launching,
             store.Paths.JobName(id), plan.Executable, null, null, DateTimeOffset.UtcNow);
@@ -41,6 +53,12 @@ public sealed class SessionService(RegistryStore store, Adapters adapters)
             throw new InputException("Windows could not start this executable in an owned session.");
         }
     }, token);
+
+    private FileStream CheckBrowserSignIn(Guid seatId)
+    {
+        try { return CodexBrowserLogin.OpenLease(store.Paths, seatId); }
+        catch (IOException) { throw new InputException("Finish or cancel the seat's browser sign-in first."); }
+    }
 
     public void Recover(CancellationToken cancellation = default) => store.Paths.Locked(() =>
     {

@@ -7,9 +7,22 @@ using Morphflex.Platform;
 
 internal static class Program
 {
+    private static string FixturePath(string name) => Path.GetFullPath(Path.Combine(
+        Environment.GetEnvironmentVariable("MORPHFLEX_TEST_ROOT") ?? (Directory.Exists(@"D:\Morphflex_Data")
+            ? @"D:\Morphflex_Data\development-cache\fixtures" : Path.Combine(Path.GetTempPath(), "Morphflex-fixtures")), name));
+
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--inspect-dashboard-identity", var processId, var windowHandle] &&
+            int.TryParse(processId, out int pid) && long.TryParse(windowHandle, out long hwnd))
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.ProcessName != "Morphflex" || process.MainWindowHandle != new IntPtr(hwnd)) return 2;
+            var target = new TrayActivationTarget("available", windowHandle, pid, process.StartTime.ToFileTimeUtc().ToString());
+            Console.WriteLine(Shortcuts.ReadWindowAppId(target));
+            return 0;
+        }
         if (args is ["--hold", var fixture, var literal])
         {
             RuntimePaths.Atomic(Path.Combine(fixture, "received.txt"), Encoding.UTF8.GetBytes(literal + "|" +
@@ -43,6 +56,13 @@ internal static class Program
         if (args is ["-c", "cli_auth_credentials_store=\"file\"", "app-server"] &&
             Environment.GetEnvironmentVariable("CODEX_HOME") is { } quotaHome)
             return RunQuotaFixture(quotaHome);
+        if (args is ["-c", "cli_auth_credentials_store=\"file\"", "resume"] &&
+            Environment.GetEnvironmentVariable("CODEX_HOME") is { } resumeHome)
+        {
+            RuntimePaths.Atomic(Path.Combine(resumeHome, "fixture-resume.txt"),
+                Encoding.UTF8.GetBytes(Directory.GetCurrentDirectory()), overwrite: false);
+            return 0;
+        }
         if (args is ["--seed-ui", var uiRoot])
         {
             var uiStore = new RegistryStore(new RuntimePaths(uiRoot));
@@ -51,9 +71,64 @@ internal static class Program
             uiStore.SaveSettings(new("vi"));
             return 0;
         }
+        if (args is ["--seed-visual", var visualRoot, var language, var population] &&
+            language is "en" or "vi" && population is "empty" or "populated")
+        {
+            SeedVisualFixture(visualRoot, language, population == "populated");
+            return 0;
+        }
+        if (args is ["--hold-visual", var exitFile])
+        {
+            SpinWait.SpinUntil(() => File.Exists(exitFile), TimeSpan.FromMinutes(4));
+            return 0;
+        }
+        if (args is ["--seed-taskbar", var taskbarRoot])
+        {
+            var fixtureStore = new RegistryStore(new RuntimePaths(taskbarRoot));
+            var one = Seat("taskbar-one", "custom-web") with { Url = "https://morphflex-taskbar-one.invalid/" };
+            var two = Seat("taskbar-two", "custom-web") with { Url = "https://morphflex-taskbar-two.invalid/" };
+            fixtureStore.SaveSeat(one);
+            fixtureStore.SaveSeat(two);
+            Console.WriteLine(JsonSerializer.Serialize(new[] { one.Id, two.Id }));
+            return 0;
+        }
+        if (args is ["--seed-mode-ui", var modesRoot, var modesLanguage] && modesLanguage is "en" or "vi")
+        {
+            var local = new RegistryStore(new RuntimePaths(modesRoot));
+            local.SaveSettings(new(modesLanguage));
+            local.SaveSeat(Seat("Codex-Desktop", "codex-desktop") with { Provider = "openai" });
+            local.SaveSeat(Seat("Antigravity", "antigravity") with { Provider = "google" });
+            return 0;
+        }
+        if (args is ["--vscode-fixture", var vscodeRoot, var vscodeLauncher])
+            return RunVsCodeFixture(vscodeRoot, vscodeLauncher);
+        if (args is ["--inspect-taskbar", var inspectRoot, var inspectSeat] && Guid.TryParse(inspectSeat, out var seatId))
+        {
+            var fixtureStore = new RegistryStore(new RuntimePaths(inspectRoot));
+            var fixtureSessions = new SessionService(fixtureStore, new Adapters(fixtureStore.Paths));
+            if (fixtureStore.Active(seatId) is not { } session) return 2;
+            var target = fixtureSessions.FindActivationTarget(seatId, session.Id);
+            Console.WriteLine(JsonSerializer.Serialize(new { target, appId = Shortcuts.ReadWindowAppId(target) }));
+            return 0;
+        }
+        if (args is ["--stop-taskbar-fixtures", var taskbarCleanup])
+        {
+            var rootPath = RuntimePaths.Absolute(taskbarCleanup);
+            var fixtureParent = FixturePath("native-experience-fixtures") + Path.DirectorySeparatorChar;
+            if (!rootPath.StartsWith(fixtureParent, StringComparison.OrdinalIgnoreCase)) return 2;
+            var fixtureStore = new RegistryStore(new RuntimePaths(rootPath));
+            foreach (var session in fixtureStore.Active())
+            {
+                var seat = fixtureStore.Seat(session.SeatId);
+                if (seat is { Alias: "taskbar-one" or "taskbar-two", Adapter: "custom-web",
+                    Url: "https://morphflex-taskbar-one.invalid/" or "https://morphflex-taskbar-two.invalid/" })
+                    StopFixture(fixtureStore, session);
+            }
+            return 0;
+        }
         if (args is ["--cleanup-browser", var browserRoot])
         {
-            var tools = Path.GetFullPath(".tooling/release-smoke");
+            var tools = FixturePath("release-smoke");
             foreach (var path in Directory.EnumerateDirectories(Path.GetFullPath(browserRoot)))
             {
                 if (!path.StartsWith(tools + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
@@ -71,13 +146,13 @@ internal static class Program
             return 0;
         }
 
-        var rootParent = args.Length != 0 ? Path.GetFullPath(args[0]) : Path.GetFullPath(".tooling/fixtures");
+        var rootParent = args.Length != 0 ? Path.GetFullPath(args[0]) : FixturePath("core");
         Directory.CreateDirectory(rootParent);
         var paths = new RuntimePaths(Path.Combine(rootParent, Guid.NewGuid().ToString("N")));
         var store = new RegistryStore(paths);
         var adapters = new Adapters(paths);
         var sessions = new SessionService(store, adapters);
-        var assets = new SharedAssets(store);
+        var metadata = new ProfileMetadataBackup(store);
         int pass = 0, fail = 0;
         var timerRun = Stopwatch.StartNew();
 
@@ -113,6 +188,20 @@ internal static class Program
             Check(store.Seat(seat.Id) is null && File.ReadAllText(marker) == "isolated state");
             Check(store.Catalog().Accounts.Single(x => x.Id == account.Id).Subscription == "Business");
         });
+        Test("seat appearance preserves immutable profile and rejects unsafe icon metadata", () =>
+        {
+            var seat = Seat("appearance", "codex-cli");
+            store.SaveSeat(seat);
+            var config = paths.SeatDirectory(seat.Id, "home");
+            File.WriteAllText(Path.Combine(config, "fixture.txt"), "isolated test data");
+            var accent = new SeatAppearance(true, "#F97316", "#12151B");
+            Check(store.UpdateAppearance(seat.Id, "renamed-seat", "QA", "#43AC77", accent).Id == seat.Id);
+            var reopened = new RegistryStore(paths).Seat(seat.Id);
+            Check(reopened is { Alias: "renamed-seat", Badge: "QA" } && reopened.Appearance == accent);
+            Check(File.Exists(Path.Combine(config, "fixture.txt")));
+            Throws(() => store.UpdateAppearance(seat.Id, "renamed-seat", "QA", "#43AC77", accent with { IconKey = "..\\unsafe" }));
+            Check(store.UpdateAppearance(seat.Id, "renamed-seat", "QA", "#43AC77", null).Appearance is null);
+        });
         Test("quota semantics and app-server parsing", () =>
         {
             var account = Account("Quota fixture");
@@ -123,6 +212,10 @@ internal static class Program
             Check(quotas[0].UntilReset(now) > TimeSpan.Zero && quotas[0].IsStale(now.AddHours(1)));
             Check(quotas[1].UntilReset(now) is null && quotas[1].Source == QuotaSource.Official);
             Throws(() => Rules.ValidateQuota(quotas[0] with { Used = 145 }));
+            Check(CodexBrowserLogin.TryOfficialUrl("https://auth.openai.com/authorize?fixture=yes", out _));
+            Check(!CodexBrowserLogin.TryOfficialUrl("https://auth.openai.com.example.invalid/", out _));
+            Check(!CodexBrowserLogin.TryOfficialUrl("https://auth.openai.com:9443/", out _));
+            Check(!CodexBrowserLogin.TryOfficialUrl("https://name@auth.openai.com/", out _));
         });
         Test("seat-specific auth evidence and shared account quota", () =>
         {
@@ -208,7 +301,7 @@ internal static class Program
             store.SaveQuota(new(Guid.NewGuid(), account.Id, "Fixture", "Fresh", 85, now.AddHours(1), now, QuotaSource.Manual));
             var fresh = fleet.Snapshot();
             Check(fresh.KnownQuotaSeats == prior.KnownQuotaSeats + 1 && fresh.LowQuotaSeats == (prior.LowQuotaSeats ?? 0) + 1);
-            fleet.UpdatePreferences(new(true, null, null));
+            fleet.UpdatePreferences(new(prior.Preferences.PrivacyMode, prior.Preferences.CloseBehavior, prior.Preferences.StartAtSignIn));
         });
         Test("tray wire rejects duplicate fields and unbounded frames", () =>
         {
@@ -226,6 +319,48 @@ internal static class Program
             using var small = new MemoryStream();
             InvalidFrame(() => TrayWire.WriteAsync(small, request, 10).GetAwaiter().GetResult());
             Check(small.Length == 0);
+        });
+        Test("operating mode defaults, Alpha.4 migration and sign-in opt-in", () =>
+        {
+            var scoped = new RuntimePaths(paths.DirectoryAt("mode-fixture"));
+            var local = new RegistryStore(scoped);
+            var service = new TrayFleetService(local, new Adapters(scoped));
+            Check(service.LoadPreferences() is { Mode: OperatingMode.LauncherOnly, StartAtSignIn: false });
+            RuntimePaths.WriteJson(scoped.At("tray-preferences.json"), new { privacyMode = false, closeBehavior = TrayCloseBehavior.Ask, startAtSignIn = true });
+            Check(service.LoadPreferences() is { Mode: OperatingMode.LightweightTray, CloseBehavior: TrayCloseBehavior.Ask,
+                PrivacyMode: false, StartAtSignIn: true });
+            service.UpdatePreferences(new(null, null, null, OperatingMode.DashboardOnly));
+            var reopened = new TrayFleetService(new RegistryStore(scoped), new Adapters(scoped));
+            Check(reopened.LoadPreferences() is { Mode: OperatingMode.DashboardOnly, CloseBehavior: TrayCloseBehavior.Ask,
+                PrivacyMode: false, StartAtSignIn: false });
+            Check(reopened.UpdatePreferences(new(null, null, null, OperatingMode.LightweightTray)).StartAtSignIn == false);
+            Check(reopened.UpdatePreferences(new(null, null, true)).StartAtSignIn);
+        });
+        Test("canonical fleet distinguishes unavailable, authentication, failed and unknown", () =>
+        {
+            var scoped = new RuntimePaths(paths.DirectoryAt("fleet-state-fixture"));
+            var local = new RegistryStore(scoped);
+            var definitions = new Adapters(scoped);
+            var unavailable = Seat("sample-desktop", "codex-desktop");
+            var signedOut = Seat("sample-signedout", "codex-cli");
+            var failure = Seat("sample-failed", "codex-cli");
+            var ready = Seat("sample-ready", "codex-cli");
+            foreach (var seat in new[] { unavailable, failure, ready }) local.SaveSeat(seat);
+            var authFile = new SeatAuthentication(AccountState.SignedOut, DateTimeOffset.UtcNow, "synthetic-observation");
+            var login = Account("signed out fixture");
+            local.SaveSeat(signedOut with { AccountId = login.Id }, login);
+            Check(local.SaveObservations(signedOut.Id, login.Id, authFile));
+            var id = Guid.NewGuid();
+            var failed = new Session(id, failure.Id, failure.Adapter, scoped.Root, SessionState.Failed, scoped.JobName(id),
+                Environment.ProcessPath!, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+            local.SaveSession(failed);
+            var snapshot = new TrayFleetService(local, definitions).Snapshot();
+            Check(snapshot is { RegisteredSeats: 4, RunningSeats: 0, StandbySeats: 1, OtherSeats: 3, ActiveSessions: 0 });
+            Check(snapshot.Seats.Single(x => x.SeatId == unavailable.Id).State == TraySeatState.Unavailable);
+            Check(snapshot.Seats.Single(x => x.SeatId == signedOut.Id).State == TraySeatState.AuthenticationRequired);
+            Check(snapshot.Seats.Single(x => x.SeatId == failure.Id) is { State: TraySeatState.Failed, SessionId: null });
+            Check(FleetState.Resolve(failure, failed with { State = SessionState.Unknown }, definitions.Get(failure.Adapter)) == TraySeatState.Unknown);
+            Check(FleetState.Resolve(signedOut, failed with { State = SessionState.Running }, definitions.Get(signedOut.Adapter)) == TraySeatState.Running);
         });
         Test("quota refresh shares account locks and concurrency budget", () =>
         {
@@ -269,77 +404,51 @@ internal static class Program
             File.Copy(Environment.ProcessPath!, browserExe);
             var one = Seat("browser1", "chatgpt-web") with { Executable = browserExe };
             var two = Seat("browser2", "chatgpt-web") with { Executable = browserExe };
+            var legacyProfile = paths.SeatDirectory(one.Id, "browser");
             var a = adapters.Plan(one);
             var b = adapters.Plan(two);
             Check(a.Arguments[0].StartsWith("--user-data-dir=") && b.Arguments[0].StartsWith("--user-data-dir="));
             Check(a.Arguments[0] != b.Arguments[0] && a.Arguments.All(x => !x.Contains("no-sandbox")));
+            Check(a.Arguments.Contains($"--user-data-dir={legacyProfile}"));
+            Check(Path.GetFileName(paths.BrowserDirectory(two.Id)) == $"mf-{two.Id:N}");
             var codexExe = paths.At("codex.exe");
             File.Copy(Environment.ProcessPath!, codexExe);
             var cli = adapters.Plan(Seat("fixture-cli", "codex-cli") with { Executable = codexExe });
             Check(cli.Environment["CODEX_HOME"].Contains("seats"));
             Check(cli.NewConsole && !cli.Environment.ContainsKey("OPENAI_API_KEY"));
+            foreach (var (adapter, filename, profileVariable) in new[]
+            {
+                ("claude-cli", "claude.exe", "CLAUDE_CONFIG_DIR"), ("gemini-cli", "gemini.exe", "GEMINI_CLI_HOME"),
+                ("vscode", "Code.exe", "")
+            })
+            {
+                var installed = Path.Combine(paths.DirectoryAt("fixture-programs", adapter), filename);
+                File.Copy(Environment.ProcessPath!, installed);
+                var sampleA = Seat(adapter + "-a", adapter) with { Provider = adapters.Get(adapter).Provider, Executable = installed };
+                var sampleB = sampleA with { Id = Guid.NewGuid(), Alias = adapter + "-b" };
+                var planA = adapters.Plan(sampleA);
+                var planB = adapters.Plan(sampleB);
+                Check(planA.WorkingDirectory != planB.WorkingDirectory);
+                if (profileVariable.Length > 0)
+                    Check(planA.Environment[profileVariable] != planB.Environment[profileVariable] && planA.NewConsole);
+                else
+                {
+                    Check(planA.Arguments[1] != planB.Arguments[1] && planA.Arguments[3] != planB.Arguments[3] && !planA.NewConsole);
+                    Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(installed)!, "data"));
+                    Throws(() => adapters.Plan(sampleA));
+                }
+            }
             Throws(() => adapters.Plan(one with { Arguments = ["--no-sandbox"] }));
-        });
-        Test("asset conflict, versioning and rollback", () =>
-        {
-            var seat = Seat("asset-seat", "codex-cli");
-            store.SaveSeat(seat);
-            var first = assets.Save(Guid.NewGuid(), "fixture", AssetKind.Rules, 0, "# First", [], []);
-            var initial = assets.Preview(first, seat);
-            assets.Deploy(initial);
-            Check(File.ReadAllText(initial.Path) == "# First");
-            var second = assets.Save(first.Id, first.Name, first.Kind, 1, "# Second", ["fixture"], ["codex-cli"]);
-            Throws(() => assets.Save(first.Id, first.Name, first.Kind, 1, "# Stale", [], []));
-            assets.Deploy(assets.Preview(second, seat));
-            assets.Rollback(seat.Id, second.Id);
-            Check(File.ReadAllText(initial.Path) == "# First");
-            File.WriteAllText(initial.Path, "# Independent edit");
-            Check(assets.Preview(second, seat).Conflict);
-            Throws(() => assets.Deploy(assets.Preview(second, seat)));
-            Throws(() => assets.Rollback(seat.Id, second.Id));
         });
         Test("bounded import and non-secret metadata backup", () =>
         {
             var file = paths.At("metadata.json");
-            assets.ExportMetadata(file);
+            metadata.ExportMetadata(file);
             var json = File.ReadAllText(file);
             Check(!json.Contains("fixture@example.invalid") && !json.Contains("workingDirectory") && !json.Contains("accountId"));
-            var blocked = paths.At("secrets.exe");
-            File.WriteAllText(blocked, "fixture");
-            Throws(() => assets.ImportText(blocked));
-        });
-        Test("MCP import rejects inline credentials", () =>
-        {
-            Throws(() => assets.Save(Guid.NewGuid(), "MCP fixture", AssetKind.Mcp, 0,
-                """{"mcpServers":{"fixture":{"env":{"TEST_TOKEN":"synthetic-inline-value"}}}}""", [], []));
-            var safe = assets.Save(Guid.NewGuid(), "MCP fixture", AssetKind.Mcp, 0,
-                """{"mcpServers":{"fixture":{"env":{"TEST_TOKEN":"${TEST_TOKEN}"}}}}""", [], []);
-            Check(safe.Version == 1);
-        });
-        Test("Codex HTTPS MCP deployment needs consent and rolls back verified configuration", () =>
-        {
-            var seat = Seat("Mcp-Approve", "codex-cli");
-            store.SaveSeat(seat);
-            var config = Path.Combine(paths.SeatDirectory(seat.Id, "home"), "config.toml");
-            const string original = "model = 'fixture'\r\n# a comment to preserve\r\n";
-            File.WriteAllText(config, original);
-            var asset = assets.Save(Guid.NewGuid(), "HTTPS fixture", AssetKind.Mcp, 0,
-                """{"mcpServers":{"approved-fixture":{"type":"http","url":"https://fixture.example.invalid/mcp"}}}""", [], []);
-            var preview = assets.Preview(asset, seat);
-            Check(!preview.Conflict && preview.ConnectedService == "https://fixture.example.invalid/mcp");
-            Throws(() => assets.Deploy(preview));
-            Check(File.ReadAllText(config) == original);
-            assets.Deploy(preview, authorizeConnection: true);
-            var applied = File.ReadAllText(config);
-            Check(applied.StartsWith(original, StringComparison.Ordinal) && applied.Contains("default_tools_approval_mode = 'prompt'"));
-            assets.Deploy(assets.Preview(asset, seat), authorizeConnection: true);
-            assets.Rollback(seat.Id, asset.Id);
-            Check(File.ReadAllText(config) == original);
-            var command = assets.Save(Guid.NewGuid(), "Command fixture", AssetKind.Mcp, 0,
-                """{"mcpServers":{"export-only":{"command":"fixture-command"}}}""", [], []);
-            Throws(() => assets.Preview(command, seat));
-            File.AppendAllText(config, "[mcp_servers.unmanaged]\nurl = 'https://existing.example.invalid/mcp'\n");
-            Check(assets.Preview(asset, seat).Conflict);
+            var blocked = paths.At("unsupported.json");
+            File.WriteAllText(blocked, """{"schema":99,"seats":[]}""");
+            Throws(() => metadata.ImportMetadata(blocked, adapters));
         });
         Test("redacted event codes", () =>
         {
@@ -454,6 +563,20 @@ internal static class Program
                 var modeFile = Path.Combine(paths.SeatDirectory(seat.Id, "home"), "quota-mode.txt");
                 var service = new QuotaService(store, adapters);
 
+                File.WriteAllText(modeFile, "browser");
+                using var loginTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var login = CodexBrowserLogin.OpenAsync(store, adapters, seat.Id, loginTimeout.Token).GetAwaiter().GetResult();
+                try
+                {
+                    Check(login.Url.Host == "auth.openai.com");
+                    Throws(() => new SessionService(store, adapters).Launch(seat.Id));
+                    Check(login.WaitAsync(loginTimeout.Token).GetAwaiter().GetResult());
+                }
+                finally { login.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+                File.WriteAllText(modeFile, "browser-cancel");
+                var cancel = CodexBrowserLogin.OpenAsync(store, adapters, seat.Id, loginTimeout.Token).GetAwaiter().GetResult();
+                cancel.DisposeAsync().AsTask().GetAwaiter().GetResult();
+
                 Check(Refresh("normal") == "quota-refreshed");
                 var snapshot = store.Catalog();
                 var identity = snapshot.Accounts.Single(x => x.Id == account.Id);
@@ -534,6 +657,14 @@ internal static class Program
                     }, 5000));
                     Check(sessions.Resource(second)?.ProcessCount > 0 && RootIsLive(second) &&
                         File.ReadAllText(control) == "personal fixture unchanged");
+                    var chosenProject = paths.DirectoryAt("chosen-project");
+                    Throws(() => sessions.LaunchCodexProject(two.Id, chosenProject, resume: true));
+                    var resumed = sessions.LaunchCodexProject(one.Id, chosenProject, resume: true);
+                    var resumeMarker = Path.Combine(home1, "fixture-resume.txt");
+                    Check(SpinWait.SpinUntil(() => File.Exists(resumeMarker), 5000));
+                    Check(resumed.ProjectPath == chosenProject && File.ReadAllText(resumeMarker) == chosenProject);
+                    Check(store.Seat(one.Id)?.WorkingDirectory == one.WorkingDirectory && !File.Exists(Path.Combine(home2, "fixture-resume.txt")));
+                    Check(RootIsLive(second));
                 }
                 finally
                 {
@@ -573,7 +704,14 @@ internal static class Program
                     {
                         Check(SpinWait.SpinUntil(() => File.Exists(paths.At("benchmark", marker)) || process.HasExited, 10000));
                         Check(!process.HasExited);
-                        Check(process.CloseMainWindow() && process.WaitForExit(5000));
+                        IntPtr window = IntPtr.Zero;
+                        Check(SpinWait.SpinUntil(() =>
+                        {
+                            window = FindDashboardWindow(process.Id, paths.RuntimeScope);
+                            return window != IntPtr.Zero;
+                        }, 5000));
+                        Check(PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero));
+                        Check(process.WaitForExit(8500));
                     }
                     finally
                     {
@@ -598,8 +736,8 @@ internal static class Program
                     bSession = sessions.Launch(b.Id);
                     Check(aSession.RootPid != bSession.RootPid);
                     Check(SpinWait.SpinUntil(() =>
-                        File.Exists(paths.At("seats", a.Id.ToString("N"), "browser", "Local State")) &&
-                        File.Exists(paths.At("seats", b.Id.ToString("N"), "browser", "Local State")), 12000));
+                        File.Exists(Path.Combine(paths.BrowserDirectory(a.Id), "Local State")) &&
+                        File.Exists(Path.Combine(paths.BrowserDirectory(b.Id), "Local State")), 12000));
                     Check(SpinWait.SpinUntil(() => sessions.Resource(aSession)?.ProcessCount > 1 &&
                         sessions.Resource(bSession)?.ProcessCount > 1, 8000));
                     Check(sessions.StopAsync(a.Id, false).GetAwaiter().GetResult().Status == "activity-unknown");
@@ -634,7 +772,7 @@ internal static class Program
                         Check(hibernated.Results[0].Status == "closed-gracefully" && store.Active(b.Id) is null);
                         Check(hibernated.Results[1].Status == "ownership-unavailable" && !control.HasExited);
                         Check(sessions.Resource(bSession) is null or { ProcessCount: 0 });
-                        Console.WriteLine($"Hibernate Fleet: {beforeFleet?.ProcessCount} owned processes, {beforeFleet?.WorkingSet} bytes to zero; unmanaged fixture remained active");
+                        Console.WriteLine($"Close All Sessions: {beforeFleet?.ProcessCount} owned processes, {beforeFleet?.WorkingSet} bytes to zero; unmanaged fixture remained active");
                     }
                     finally
                     {
@@ -679,12 +817,94 @@ internal static class Program
         }
     }
 
+    private static IntPtr FindDashboardWindow(int processId, string scope)
+    {
+        IntPtr match = IntPtr.Zero;
+        EnumWindows((window, _) =>
+        {
+            if (GetWindowThreadProcessId(window, out int owner) == 0 || owner != processId ||
+                GetProp(window, "Morphflex.Dashboard." + scope) == IntPtr.Zero) return true;
+            match = window;
+            return false;
+        }, IntPtr.Zero);
+        return match;
+    }
+
+    private delegate bool WindowCallback(IntPtr window, IntPtr data);
+    [System.Runtime.InteropServices.DllImport("user32")]
+    private static extern bool EnumWindows(WindowCallback callback, IntPtr data);
+    [System.Runtime.InteropServices.DllImport("user32")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    [System.Runtime.InteropServices.DllImport("user32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr GetProp(IntPtr window, string name);
+    [System.Runtime.InteropServices.DllImport("user32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wp, IntPtr lp);
+
+    private static void SeedVisualFixture(string root, string language, bool populated)
+    {
+        var paths = new RuntimePaths(root);
+        var store = new RegistryStore(paths);
+        store.SaveSettings(new(language));
+        if (!populated) return;
+
+        var adapters = new Adapters(paths);
+        var now = DateTimeOffset.UtcNow;
+        (string Alias, string Name, string Adapter, string Plan, string Color)[] seats =
+        [
+            ("Codex-Studio", "Studio automation", "codex-cli", "Business", "#10B981"),
+            ("Codex-Review", "Code review workspace", "codex-cli", "Business", "#60A5FA"),
+            ("Gemini-Research", "Research browser", "gemini-web", "Ultra", "#8B9CF8"),
+            ("ChatGPT-Writing", "Writing browser", "chatgpt-web", "Plus", "#E28BCB"),
+            ("Claude-Specs", "Specification review", "claude-web", "Pro", "#D58A59"),
+            ("Studio-Preview", "Local project preview", "custom-desktop", "Local", "#F59E0B")
+        ];
+        for (int i = 0; i < seats.Length; i++)
+        {
+            var item = seats[i];
+            var baseSeat = Seat(item.Alias, item.Adapter) with { Provider = adapters.Get(item.Adapter).Provider };
+            var account = new Account(Guid.NewGuid(), baseSeat.Provider, item.Name,
+                $"seat{i + 1}@example.invalid", item.Plan, null, AccountState.Unverified, null, null);
+            var seat = baseSeat with { Name = item.Name, BadgeColor = item.Color, AccountId = account.Id };
+            if (i == seats.Length - 1)
+                seat = seat with { Executable = Environment.ProcessPath, Arguments = ["--hold-visual", paths.At("visual-exit")] };
+            store.SaveSeat(seat, account);
+            if (i < 2)
+            {
+                var verified = account with { State = AccountState.Authenticated, Observed = now, Subject = $"visual-fixture-{i}" };
+                var observed = i == 1 ? now.AddHours(-2) : now;
+                store.SaveObservations(seat.Id, account.Id, new(AccountState.Authenticated, observed, "Visual fixture"),
+                    verified with { Observed = observed },
+                    [
+                        new(Guid.NewGuid(), account.Id, "Codex", "Session", i == 0 ? 36 : 88, now.AddMinutes(96), observed, QuotaSource.Official, "fixture/primary"),
+                        new(Guid.NewGuid(), account.Id, "Codex", "Weekly", i == 0 ? 16 : 41, now.AddDays(2), observed, QuotaSource.Official, "fixture/secondary")
+                    ]);
+            }
+            if (i == 2)
+                store.SaveQuota(new(Guid.NewGuid(), account.Id, "Gemini", "Daily", 56, now.AddHours(6), now, QuotaSource.Manual));
+            if (i == seats.Length - 1)
+            {
+                store.SaveQuota(new(Guid.NewGuid(), account.Id, "Fixture workload", "Daily", 31, now.AddHours(8), now, QuotaSource.Manual));
+                new SessionService(store, adapters).Launch(seat.Id);
+            }
+        }
+
+    }
+
     private static int RunQuotaFixture(string home)
     {
         var mode = File.ReadAllText(Path.Combine(home, "quota-mode.txt"));
         if (!RequestIs("initialize")) return 1;
         Console.WriteLine("""{"id":1,"result":{}}""");
-        if (!RequestIs("initialized") || !RequestIs("account/read")) return 1;
+        if (!RequestIs("initialized")) return 1;
+        if (mode is "browser" or "browser-cancel")
+        {
+            if (!RequestIs("account/login/start")) return 1;
+            Console.WriteLine("""{"id":2,"result":{"type":"chatgpt","loginId":"3777a5db-8da5-46ed-b415-74d1d190d384","authUrl":"https://auth.openai.com/authorize?fixture=yes"}}""");
+            if (mode == "browser")
+                Console.WriteLine("""{"method":"account/login/completed","params":{"loginId":"3777a5db-8da5-46ed-b415-74d1d190d384","success":true}}""");
+            return RequestIs("account/login/cancel") ? 0 : 1;
+        }
+        if (!RequestIs("account/read")) return 1;
         if (mode == "signed-out")
         {
             Console.WriteLine("""{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}""");
@@ -779,9 +999,82 @@ internal static class Program
         try
         {
             if (!TerminateJobObject(handle, 99)) throw new InvalidOperationException("Fixture cleanup could not terminate the test job.");
-            Console.WriteLine($"Cleaned up synthetic browser job {session.Id:N}.");
+            Console.WriteLine($"Cleaned up test job {session.Id:N}.");
         }
         finally { CloseHandle(handle); }
+    }
+
+    private static int RunVsCodeFixture(string root, string launcher)
+    {
+        var basePath = FixturePath("native-experience-fixtures") + Path.DirectorySeparatorChar;
+        if (!RuntimePaths.Absolute(root).StartsWith(basePath, StringComparison.OrdinalIgnoreCase)) return 2;
+        var paths = new RuntimePaths(root);
+        var store = new RegistryStore(paths);
+        var service = new SessionService(store, new Adapters(paths));
+        var first = MakeSeat("A");
+        var second = MakeSeat("B");
+        try
+        {
+            Launch(first);
+            Launch(second);
+            var a = GetWindow(first);
+            var b = GetWindow(second);
+            Check(a.ProcessId != b.ProcessId && a.WindowHandle != b.WindowHandle);
+            var firstSession = store.Active(first.Id)!;
+            var secondSession = store.Active(second.Id)!;
+            Check(firstSession.ProjectPath == first.WorkingDirectory && secondSession.ProjectPath == second.WorkingDirectory &&
+                firstSession.ProjectPath != secondSession.ProjectPath);
+            var stop = service.StopReviewedAsync(first.Id, firstSession.Id).GetAwaiter().GetResult();
+            Check(stop.Status == "closed-gracefully" && store.Active(first.Id) is null);
+            Check(GetWindow(second).WindowHandle == b.WindowHandle);
+            var secondStop = service.StopReviewedAsync(second.Id, secondSession.Id).GetAwaiter().GetResult();
+            Check(secondStop.Status == "closed-gracefully" && store.Active(second.Id) is null);
+            Console.WriteLine("PASS two installed VS Code windows used independent profile and project folders, and each closed independently");
+            return 0;
+        }
+        finally
+        {
+            foreach (var seat in new[] { first, second })
+                if (store.Active(seat.Id) is { } active) StopFixture(store, active);
+        }
+
+        Seat MakeSeat(string suffix)
+        {
+            var seat = Seat("vscode-fixture-" + suffix, "vscode") with
+            {
+                Provider = "microsoft", WorkingDirectory = paths.DirectoryAt("vscode-project-" + suffix)
+            };
+            store.SaveSeat(seat);
+            var settings = Path.Combine(paths.SeatDirectory(seat.Id, "ide", "User"), "settings.json");
+            RuntimePaths.WriteJson(settings, new Dictionary<string, string>
+            {
+                ["telemetry.telemetryLevel"] = "off", ["update.mode"] = "none", ["workbench.startupEditor"] = "none",
+                ["window.title"] = "MORPHFLEX VS Code fixture " + suffix
+            }, overwrite: false);
+            return seat;
+        }
+
+        void Launch(Seat seat)
+        {
+            var start = new ProcessStartInfo(launcher) { UseShellExecute = false };
+            foreach (var argument in new[] { "launch", "--seat", seat.Id.ToString("D"), "--root", paths.Root })
+                start.ArgumentList.Add(argument);
+            using var process = Process.Start(start)!;
+            if (!process.WaitForExit(10000)) { process.Kill(); process.WaitForExit(); throw new InvalidOperationException("VS Code launcher did not exit."); }
+            Check(process.ExitCode == 0);
+        }
+
+        TrayActivationTarget GetWindow(Seat seat)
+        {
+            TrayActivationTarget result = new("not-ready");
+            Check(SpinWait.SpinUntil(() =>
+            {
+                if (store.Active(seat.Id) is not { } session) return false;
+                result = service.FindActivationTarget(seat.Id, session.Id);
+                return result.Status == "available";
+            }, 12000));
+            return result;
+        }
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

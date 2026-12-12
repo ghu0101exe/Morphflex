@@ -29,6 +29,11 @@ public static partial class Rules
             throw new InputException("Use up to 20 tags and 32 arguments.");
         foreach (var tag in seat.Tags) Text(tag, 48);
         foreach (var argument in seat.Arguments) Text(argument, 1024, allowEmpty: true);
+        if (seat.Appearance is { } appearance &&
+            ((appearance.Border is { } border && !ColorPattern().IsMatch(border)) ||
+             (appearance.Accent is { } accent && !ColorPattern().IsMatch(accent)) ||
+             (appearance.IconKey is { } key && (key.Length != 64 || !key.All(char.IsAsciiHexDigit)))))
+            throw new InputException("Choose valid appearance colors and an imported icon.");
     }
 
     public static string Text(string value, int max, bool allowEmpty = false)

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -13,8 +14,9 @@ namespace Morphflex.App;
 
 public partial class MainWindow : Window
 {
-    private static readonly string[] Pages = ["Accounts", "Sessions", "Security", "Prompts", "McpSkills", "Plugins", "Settings", "About"];
+    private bool configuringNavigation;
     private readonly CancellationTokenSource lifetime = new();
+    private readonly DispatcherTimer quotaClock = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(1) };
     private CancellationTokenSource? operation;
     private CancellationToken WorkToken => operation?.Token ?? lifetime.Token;
     private Catalog catalog = new([], [], [], []);
@@ -23,27 +25,39 @@ public partial class MainWindow : Window
     private Adapters? adapters;
     private SessionService? sessions;
     private QuotaService? quota;
-    private SharedAssets? assets;
+    private ProfileMetadataBackup? metadataBackup;
     private IReadOnlyDictionary<string, AdapterInfo> adapterMap = new Dictionary<string, AdapterInfo>();
     private HashSet<Guid> duplicates = [];
     private HashSet<Guid> possibleDuplicates = [];
     private SeatCard[] visible = [];
     private string page = "Accounts";
     private bool ready, busy, updatingFilters, layoutQueued;
+    private bool mayClose, awaitingTray;
     private int columns;
     private static string L(string key) => Localization.Get(key);
     private RegistryStore Store => store!;
     private Adapters Adapters => adapters!;
     private SessionService Sessions => sessions!;
-    private SharedAssets Assets => assets!;
+    private ProfileMetadataBackup MetadataBackup => metadataBackup!;
 
     public MainWindow()
     {
         Localization.Set("en");
         InitializeComponent();
+        var workArea = SystemParameters.WorkArea;
+        Width = Math.Max(MinWidth, Math.Min(Width, workArea.Width - 24));
+        Height = Math.Max(MinHeight, Math.Min(Height, workArea.Height - 24));
+        NativeTheme.Attach(this);
+        quotaClock.Tick += (_, _) =>
+        {
+            var now = DateTimeOffset.Now;
+            foreach (var card in visible) card.UpdateCountdowns(now);
+        };
+        StateChanged += (_, _) => UpdateQuotaClock();
         ConfigureNavigation();
-        Status.Text = L("Loading");
         AccountPane.IsEnabled = false;
+        AccountPane.Visibility = Visibility.Collapsed;
+        AccountHeaderActions.IsEnabled = false;
     }
 
     public async void Begin(string[] args, long started)
@@ -69,10 +83,13 @@ public partial class MainWindow : Window
             var loadedAt = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             (store, adapters, sessions, settings, catalog, adapterMap) = opened;
             quota = new(Store, Adapters);
-            assets = new(Store);
+            metadataBackup = new(Store);
             IndexDuplicateAccounts();
             ready = true;
+            TrayIntegration.MarkDashboard(this, Store.Paths);
+            StartupState.Visibility = Visibility.Collapsed;
             AccountPane.IsEnabled = true;
+            AccountHeaderActions.IsEnabled = true;
             if (Localization.Set(settings.Language)) ConfigureNavigation();
             PopulateFilters();
             RenderPage();
@@ -88,26 +105,84 @@ public partial class MainWindow : Window
         }
         catch (Exception e)
         {
-            ShowError(e);
-            if (!ready) RecoverRuntime.Visibility = Visibility.Visible;
+            if (ready) ShowError(e);
+            else
+            {
+                StartupMessage.Text = ErrorText(e);
+                StartupHelp.Visibility = Visibility.Visible;
+                RecoverRuntime.Visibility = Visibility.Visible;
+            }
         }
     }
 
     protected override void OnClosed(EventArgs e)
     {
         lifetime.Cancel();
+        quotaClock.Stop();
         base.OnClosed(e);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || mayClose || !ready) return;
+        if (awaitingTray) { e.Cancel = true; return; }
+
+        TrayCloseBehavior behavior;
+        try
+        {
+            var preferences = new TrayFleetService(Store, Adapters).LoadPreferences();
+            behavior = preferences.Mode == OperatingMode.LightweightTray ? preferences.CloseBehavior : TrayCloseBehavior.Close;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InputException or System.Text.Json.JsonException)
+        {
+            return;
+        }
+        if (behavior == TrayCloseBehavior.Close) return;
+        e.Cancel = true;
+        if (behavior == TrayCloseBehavior.Ask)
+        {
+            int choice = DialogPane.Choose(this, L("CloseDashboard"), L("CloseDashboardChoice"),
+                [L("Cancel"), L("CloseDashboard"), L("KeepTray")]);
+            if (choice == 0) return;
+            if (choice == 1) { e.Cancel = false; return; }
+        }
+        awaitingTray = true;
+        Dispatcher.BeginInvoke(async () =>
+        {
+            try
+            {
+                if (await TrayIntegration.StartAndConfirmAsync(Store.Paths, lifetime.Token))
+                {
+                    mayClose = true;
+                    Close();
+                }
+                else ShowStatus(L("TrayStartFailed"), true);
+            }
+            catch (Exception error) { ShowError(error); }
+            finally { awaitingTray = false; }
+        });
     }
 
     private void ConfigureNavigation()
     {
-        Navigation.ItemsSource = Pages.Select(key => new NavEntry(key, L(key))).ToArray();
-        Navigation.SelectedIndex = Array.IndexOf(Pages, page);
+        configuringNavigation = true;
+        NavEntry[] workspace = [Nav("Accounts", "\uE716"), Nav("Sessions", "\uE9D9")];
+        NavEntry[] system = [Nav("Security", "\uE72E"), Nav("Settings", "\uE713")];
+        Navigation.ItemsSource = workspace;
+        SystemNavigation.ItemsSource = system;
+        Navigation.SelectedItem = workspace.FirstOrDefault(x => x.Key == page);
+        SystemNavigation.SelectedItem = system.FirstOrDefault(x => x.Key == page);
+        configuringNavigation = false;
+
+        static NavEntry Nav(string key, string glyph) => new(key, L(key), glyph);
     }
 
     private void Navigation_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (Navigation.SelectedItem is not NavEntry nav) return;
+        if (configuringNavigation || e.AddedItems.Count == 0 || e.AddedItems[0] is not NavEntry nav) return;
+        if (ReferenceEquals(sender, Navigation)) SystemNavigation.SelectedItem = null;
+        else Navigation.SelectedItem = null;
         page = nav.Key;
         if (ready) RenderPage();
     }
@@ -117,6 +192,7 @@ public partial class MainWindow : Window
         PageTitle.Text = L(page);
         PageSubtitle.Text = L(page + "Description");
         AccountPane.Visibility = page == "Accounts" ? Visibility.Visible : Visibility.Collapsed;
+        AccountHeaderActions.Visibility = AccountPane.Visibility;
         SecondaryPage.Visibility = page == "Accounts" ? Visibility.Collapsed : Visibility.Visible;
         if (page == "Accounts")
         {
@@ -128,11 +204,9 @@ public partial class MainWindow : Window
             "Sessions" => SessionPage(),
             "Security" => SecurityPage(),
             "Settings" => SettingsPage(),
-            "Plugins" => PluginsPage(),
-            "Prompts" => AssetPage([AssetKind.Prompts, AssetKind.Rules]),
-            "McpSkills" => AssetPage([AssetKind.Skills, AssetKind.Mcp]),
-            _ => Note("AboutText")
+            _ => Note("Unavailable")
         };
+        UpdateQuotaClock();
     }
 
     private void PopulateFilters()
@@ -143,7 +217,7 @@ public partial class MainWindow : Window
         SetOptions(SubscriptionFilter, [new("", L("AllSubscriptions")), .. catalog.Accounts.Select(x => x.Subscription)
             .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Order().Select(x => new Choice(x, x))]);
         SetOptions(RunFilter, [new("", L("AnyState")), new("running", L("Running")), new("idle", L("Standby")),
-            new("unavailable", L("Unavailable"))]);
+            new("unavailable", L("Unavailable")), new("other", L("OtherSeats"))]);
         SetOptions(SortFilter, [new("alias", L("Alias")), new("provider", L("Provider")), new("recent", L("Recent"))]);
         updatingFilters = false;
     }
@@ -171,26 +245,31 @@ public partial class MainWindow : Window
             .Where(x => x.Count() > 1).Select(x => x.Key).ToHashSet();
 
         var matching = new List<SeatCard>();
+        var fleetStates = new List<TraySeatState>();
         foreach (var seat in catalog.Seats)
         {
+            if (seat.Archived) continue;
             var account = seat.AccountId is { } id ? accounts.GetValueOrDefault(id) : null;
             var last = lastSessions.GetValueOrDefault(seat.Id);
-            var active = last?.State is SessionState.Running or SessionState.Launching or SessionState.Stopping or SessionState.Unknown;
             var adapter = adapterMap.GetValueOrDefault(seat.Adapter);
-            var launchable = adapter is { Capabilities: not Capability.None };
-            if (seat.Archived ||
-                (provider != "" && provider != seat.Provider) ||
+            var state = FleetState.Resolve(seat, last, adapter);
+            fleetStates.Add(state);
+            if ((provider != "" && provider != seat.Provider) ||
                 (health != "" && health != (seat.Authentication?.State ?? AccountState.Unverified).ToString()) ||
                 (sub != "" && !StringComparer.OrdinalIgnoreCase.Equals(sub, account?.Subscription)) ||
-                (run == "running" && last?.State != SessionState.Running) ||
-                (run == "idle" && (active || !launchable)) || (run == "unavailable" && launchable)) continue;
+                (run == "running" && state != TraySeatState.Running) ||
+                (run == "idle" && state != TraySeatState.Standby) ||
+                (run == "unavailable" && state != TraySeatState.Unavailable) ||
+                (run == "other" && state is TraySeatState.Running or TraySeatState.Standby)) continue;
             if (search.Length > 0 && !new[] { seat.Name, seat.Alias, seat.Provider, account?.DisplayName, account?.Email }
                 .Concat(seat.Tags).Any(x => x?.Contains(search, StringComparison.CurrentCultureIgnoreCase) == true)) continue;
             var duplicate = account is null ? null : duplicates.Contains(account.Id) ? "Duplicate" :
                 possibleDuplicates.Contains(account.Id) ? "PossibleDuplicate" : null;
             matching.Add(new(seat, account, adapter, last,
                 account is null ? [] : quotaByAccount[account.Id].ToArray(), settings,
-                duplicate, sharedAccounts.Contains(seat.AccountId), prior.Contains(seat.Id), UpdateActions));
+                duplicate, sharedAccounts.Contains(seat.AccountId), prior.Contains(seat.Id), UpdateActions,
+                () => seat.Appearance is { ShowBadge: true } or { Border: not null } or { Accent: not null } or { IconKey: not null }
+                    ? SeatIcon.Preview(seat, SeatIcon.Load(Store.Paths, seat), 48) : null));
         }
         visible = SelectedKey(SortFilter) switch
         {
@@ -198,17 +277,28 @@ public partial class MainWindow : Window
             "recent" => matching.OrderByDescending(x => x.Last?.Started).ThenBy(x => x.Seat.Alias).ToArray(),
             _ => matching.ToArray()
         };
-        RegisteredCount.Text = catalog.Seats.Count(x => !x.Archived).ToString(CultureInfo.CurrentCulture);
-        RunningCount.Text = catalog.Sessions.Count(x => x.State == SessionState.Running).ToString(CultureInfo.CurrentCulture);
-        QuotaCount.Text = catalog.Quotas.Count(x => x.Used.HasValue).ToString(CultureInfo.CurrentCulture);
+        var totals = FleetState.Count(fleetStates);
+        RegisteredCount.Text = totals.Registered.ToString(CultureInfo.CurrentCulture);
+        RunningCount.Text = totals.Running.ToString(CultureInfo.CurrentCulture);
+        StandbyCount.Text = totals.Standby.ToString(CultureInfo.CurrentCulture);
+        OtherCount.Text = totals.Other.ToString(CultureInfo.CurrentCulture);
         LayoutTiles(force: true);
         EmptyState.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        bool hasSeats = catalog.Seats.Any(x => !x.Archived);
+        EmptyTitle.Text = L(hasSeats ? "NoMatchingSeats" : "NoSeats");
+        EmptyMessage.Text = L(hasSeats ? "NoMatchingSeatsHelp" : "NoSeatsHelp");
+        EmptyAction.Content = L(hasSeats ? "ClearFilters" : "AddAiAccount");
+        ViewSwitch.Content = L(settings.Compact ? "GridView" : "Compact");
         UpdateActions();
+        UpdateQuotaClock();
     }
+
+    private void UpdateQuotaClock() => quotaClock.IsEnabled = page == "Accounts" && WindowState != WindowState.Minimized &&
+        visible.Any(card => card.Buckets.Any(bucket => bucket.HasReset));
 
     private void LayoutTiles(bool force = false)
     {
-        int target = settings.Compact ? 1 : AccountPane.ActualWidth >= 970 ? 3 : 2;
+        int target = settings.Compact || AccountPane.ActualWidth < 610 ? 1 : AccountPane.ActualWidth >= 920 ? 3 : 2;
         if (!force && columns == target) return;
         columns = target;
         var template = (DataTemplate)FindResource(settings.Compact ? "CompactTile" : "CardTile");
@@ -228,6 +318,7 @@ public partial class MainWindow : Window
     private void UpdateActions()
     {
         var selection = Selected;
+        SelectionBar.Visibility = selection.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         SelectedCount.Text = $"{selection.Length} {L("Selected")}";
         LaunchSelected.IsEnabled = !busy && selection.Any(x => x.Launchable);
         ActivateSelected.IsEnabled = !busy && selection is [{ Last.State: SessionState.Running }];
@@ -239,7 +330,7 @@ public partial class MainWindow : Window
         StopSelected.IsEnabled = !busy && selection.Any(x => x.IsActive);
         DeleteSelected.IsEnabled = !busy && selection is [{ IsActive: false }];
         DeleteProfile.IsEnabled = DeleteSelected.IsEnabled;
-        NewSeatButton.IsEnabled = !busy;
+        AccountHeaderActions.IsEnabled = ready && !busy;
     }
 
     private async Task Reload()
@@ -294,16 +385,18 @@ public partial class MainWindow : Window
     private void ShowStatus(string message, bool error = false)
     {
         Status.Text = message;
-        Status.Foreground = (Brush)FindResource(error ? "Critical" : "Secondary");
+        Status.SetResourceReference(TextBlock.ForegroundProperty, error ? "Critical" : "Secondary");
     }
-    private void ShowError(Exception exception) => ShowStatus(exception switch
+    private void ShowError(Exception exception) => ShowStatus(ErrorText(exception), error: true);
+
+    private static string ErrorText(Exception exception) => exception switch
     {
         InputException e => e.Message,
         OperationCanceledException => L("Cancelled"),
         UnauthorizedAccessException => L("AccessDenied"),
         IOException => L("StorageError"),
         _ => L("OperationError")
-    }, error: true);
+    };
 
     private void Filter_Changed(object sender, RoutedEventArgs e)
     {
@@ -325,6 +418,17 @@ public partial class MainWindow : Window
     }, reload: false);
     private async void Reload_Click(object sender, RoutedEventArgs e) => await Work(() => Task.FromResult(L("Reloaded")));
     private async void NewSeat_Click(object sender, RoutedEventArgs e) => await EditSeat(null);
+    private async void AddAiAccount_Click(object sender, RoutedEventArgs e) => await AddAiAccount();
+    private async void EmptyAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (!catalog.Seats.Any(x => !x.Archived)) { await AddAiAccount(); return; }
+        updatingFilters = true;
+        Search.Clear();
+        foreach (var filter in new[] { ProviderFilter, HealthFilter, SubscriptionFilter, RunFilter, SortFilter })
+            filter.SelectedIndex = 0;
+        updatingFilters = false;
+        RenderAccounts();
+    }
     private async void NewAccount_Click(object sender, RoutedEventArgs e) => await EditNewAccount();
     private async void Edit_Click(object sender, RoutedEventArgs e) => await EditSeat(Card(sender));
     private async void Launch_Click(object sender, RoutedEventArgs e) => await LaunchSeats([Card(sender)]);
@@ -348,13 +452,19 @@ public partial class MainWindow : Window
     private async void CodexSignIn_Click(object sender, RoutedEventArgs e)
     {
         if (Selected is not [{ Seat.Adapter: "codex-cli", IsActive: false } picked]) return;
-        var method = MessageBox.Show(this, picked.Seat.Alias + "\n\n" + L("CodexSignInChoice"),
-            L("CodexSignIn"), MessageBoxButton.YesNoCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
-        if (method is not (MessageBoxResult.Yes or MessageBoxResult.No)) return;
+        int method = DialogPane.Choose(this, L("CodexSignIn"), picked.Seat.Alias + "\n\n" + L("CodexSignInChoice"),
+            [L("Cancel"), L("BrowserSignIn"), L("DeviceSignIn")]);
+        if (method <= 0) return;
         await Work(async () =>
         {
             var token = WorkToken;
-            await Task.Run(() => Sessions.SignInCodex(picked.Seat.Id, method == MessageBoxResult.No, token), token);
+            if (method == 1)
+            {
+                if (!await ShowCodexBrowserSignIn(picked.Seat.Id, token)) return L("Cancelled");
+                return picked.Account is { } account
+                    ? L(await quota!.RefreshAsync(picked.Seat, account, token)) : L("BrowserSignInComplete");
+            }
+            await Task.Run(() => Sessions.SignInCodex(picked.Seat.Id, deviceCode: true, token), token);
             return L("CodexSignInStarted");
         });
     }
@@ -364,6 +474,56 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError(ex); }
     }
     private static SeatCard Card(object sender) => (SeatCard)((FrameworkElement)sender).DataContext;
+
+    private void OpenSeatMenu_Click(object sender, RoutedEventArgs e)
+    {
+        var card = Card(sender);
+        var anchor = (FrameworkElement)sender;
+        var menu = new ContextMenu { PlacementTarget = anchor, DataContext = card };
+        AddItem("Edit", Edit_Click, !card.IsActive);
+        if (card.Seat.Adapter == "codex-cli")
+        {
+            AddItem("OpenCodexProject", async (_, _) => await OpenCodexProject(card, resume: false), !card.IsActive);
+            AddItem("ResumeCodexProject", async (_, _) => await OpenCodexProject(card, resume: true), !card.IsActive);
+        }
+        AddItem("SeatAppearance", async (_, _) => await EditAppearance(card));
+        AddItem("Folder", Folder_Click);
+        AddItem("ActivateWindow", (_, _) => SelectAndInvoke(ActivateSelected_Click), card.Last?.State == SessionState.Running);
+        AddItem("CodexSignIn", (_, _) => SelectAndInvoke(CodexSignIn_Click), card.Seat.Adapter == "codex-cli" && !card.IsActive);
+        AddItem("RefreshQuota", (_, _) => SelectAndInvoke(RefreshQuota_Click),
+            card.Account is not null && card.Adapter?.Capabilities.HasFlag(Capability.Quota) == true);
+        AddItem("QuotaDetails", (_, _) => SelectAndInvoke(QuotaDetails_Click), card.Account is not null);
+        AddItem("Shortcut", (_, _) => SelectAndInvoke(Shortcut_Click), card.Adapter?.Capabilities.HasFlag(Capability.Shortcut) == true);
+        menu.IsOpen = true;
+
+        void AddItem(string key, RoutedEventHandler action, bool available = true)
+        {
+            var item = new MenuItem { Header = L(key), IsEnabled = ready && !busy && available };
+            item.Click += action;
+            menu.Items.Add(item);
+        }
+        void SelectAndInvoke(RoutedEventHandler action)
+        {
+            foreach (var item in visible) item.SetSelected(ReferenceEquals(item, card));
+            UpdateActions();
+            action(anchor, new RoutedEventArgs());
+        }
+    }
+
+    private async Task OpenCodexProject(SeatCard card, bool resume)
+    {
+        var title = L(resume ? "ResumeCodexProject" : "OpenCodexProject");
+        var picker = new Microsoft.Win32.OpenFolderDialog { Title = title };
+        if (card.Seat.WorkingDirectory is { } folder && Directory.Exists(folder)) picker.InitialDirectory = folder;
+        if (picker.ShowDialog(this) != true) return;
+        var project = picker.FolderName;
+        await Work(async () =>
+        {
+            var token = WorkToken;
+            await Task.Run(() => Sessions.LaunchCodexProject(card.Seat.Id, project, resume, token), token);
+            return $"{card.Seat.Alias} · {L("CodexProjectOpened")}";
+        });
+    }
 
     private async Task LaunchSeats(IEnumerable<SeatCard> cards)
     {
@@ -405,6 +565,7 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = Scrollable(summary)
         };
+        NativeTheme.Attach(detail);
         var clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
         clock.Tick += (_, _) => RenderDetails();
         RenderDetails();
@@ -459,13 +620,22 @@ public partial class MainWindow : Window
     private async void Shortcut_Click(object sender, RoutedEventArgs e)
     {
         if (Selected is not [{ } picked]) return;
-        await Work(() =>
+        await Work(async () =>
         {
             var ico = SeatIcon.Write(Store.Paths, picked.Seat);
-            var shortcut = Shortcuts.Create(Store.Paths, picked.Seat, Path.Combine(AppContext.BaseDirectory, "Morphflex.Launcher.exe"), ico);
+            var target = await BrowserTarget(picked);
+            var shortcut = Shortcuts.Create(Store.Paths, picked.Seat, Path.Combine(AppContext.BaseDirectory, "Morphflex.Launcher.exe"), ico, target);
             OpenFolder(Path.GetDirectoryName(shortcut)!);
-            return Task.FromResult(L("ShortcutCreated"));
+            return L("ShortcutCreated");
         }, reload: false);
+    }
+
+    private async Task<TrayActivationTarget?> BrowserTarget(SeatCard card)
+    {
+        if (card.Adapter?.Capabilities.HasFlag(Capability.Web) != true || card.Last is not { State: SessionState.Running } session)
+            return null;
+        var token = WorkToken;
+        return await Task.Run(() => Sessions.FindActivationTarget(card.Seat.Id, session.Id, token), token);
     }
     private async void DeleteSelected_Click(object sender, RoutedEventArgs e)
     {
@@ -510,8 +680,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private bool Confirm(string title, string body) => MessageBox.Show(this, body, L(title),
-        MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+    private bool Confirm(string title, string body) => DialogPane.Choose(this, L(title), body, [L("Cancel"), L(title)]) == 1;
 
     private static double MiB(long bytes) => Math.Round(bytes / 1048576d, 1);
     private static void OpenFolder(string path)

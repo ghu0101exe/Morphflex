@@ -1,0 +1,6 @@
+101 ICON "../../assets/icons/Morphflex.ico"
+102 ICON "../../assets/icons/providers/openai.ico"
+103 ICON "../../assets/icons/providers/google.ico"
+104 ICON "../../assets/icons/providers/anthropic.ico"
+105 ICON "../../assets/icons/providers/microsoft.ico"
+1 24 "Tray.manifest"

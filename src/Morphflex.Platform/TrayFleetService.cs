@@ -11,13 +11,15 @@ public sealed class TrayFleetService(RegistryStore store, Adapters adapters)
 
     public TraySnapshot Snapshot(bool includeResources = false, CancellationToken cancellation = default)
     {
-        var catalog = ActiveCatalog(cancellation);
+        sessions.Recover(cancellation);
+        var catalog = store.Catalog(latestSessionPerSeat: true);
         var preferences = LoadPreferences();
         var now = DateTimeOffset.UtcNow;
         var accounts = catalog.Accounts.ToDictionary(x => x.Id);
-        var active = catalog.Sessions.ToDictionary(x => x.SeatId);
+        var latest = catalog.Sessions.ToDictionary(x => x.SeatId);
         var buckets = catalog.Quotas.ToLookup(x => x.AccountId);
         var providers = Adapters.Providers.ToDictionary(x => x.Id, x => x.Name);
+        var definitions = adapters.List().ToDictionary(x => x.Id);
         var pending = new Dictionary<Guid, bool>();
         int known = 0, low = 0;
         var rows = new List<TraySeat>();
@@ -35,31 +37,38 @@ public sealed class TrayFleetService(RegistryStore store, Adapters adapters)
                 pending[account.Id] = refreshPending;
             }
 
-            var session = active.GetValueOrDefault(seat.Id);
+            var session = latest.GetValueOrDefault(seat.Id);
+            var adapter = definitions.GetValueOrDefault(seat.Adapter);
+            var capabilities = adapter?.Capabilities ?? Capability.None;
             rows.Add(new(seat.Id, seat.Alias, seat.Badge, seat.BadgeColor,
                 (preferences.PrivacyMode ? null : SafeLabel(account?.DisplayName)) ?? seat.Alias,
                 providers.GetValueOrDefault(seat.Provider, "Custom"), SafeLabel(account?.Subscription),
-                State(session), refreshPending, seat.Authentication?.IdentityMismatch == true,
+                FleetState.Resolve(seat, session, adapter), refreshPending, seat.Authentication?.IdentityMismatch == true,
                 readings.Take(MaxBucketsPerSeat).Select(x => new TrayQuota(SafeLabel(x.Product) ?? "Quota",
                     SafeLabel(x.Window) ?? "Window", x.Remaining, x.Reset, x.Observed, x.Source,
                     x.IsStale(now, seat.Authentication))).ToArray(),
-                Math.Max(0, readings.Length - MaxBucketsPerSeat), session?.Id));
+                Math.Max(0, readings.Length - MaxBucketsPerSeat), FleetState.IsActive(session) ? session?.Id : null,
+                session?.State == SessionState.Running && account is not null && capabilities.HasFlag(Capability.Quota),
+                capabilities.HasFlag(Capability.GracefulClose)));
         }
 
-        return new(now, rows.Count, rows.Count(x => x.State == TraySeatState.Running),
-            rows.Count(x => x.State == TraySeatState.Standby), known, known == 0 ? null : low,
-            rows.OrderBy(x => x.State == TraySeatState.Standby).ThenBy(x => x.Alias, StringComparer.OrdinalIgnoreCase).ToArray(),
-            preferences, includeResources ? Measure(catalog.Sessions, cancellation) : null);
+        var totals = FleetState.Count(rows.Select(x => x.State));
+        var active = catalog.Sessions.Where(FleetState.IsActive).ToArray();
+        return new(now, totals.Registered, totals.Running, totals.Standby, known, known == 0 ? null : low,
+            rows.OrderBy(x => x.SessionId is null).ThenBy(x => x.Alias, StringComparer.OrdinalIgnoreCase).ToArray(),
+            preferences, includeResources ? Measure(active, cancellation) : null,
+            catalog.Accounts.Count, store.LoadSettings().Language, totals.Other, rows.Count(x => x.SessionId is not null));
     }
 
     public TrayHibernatePreview PreviewHibernate(CancellationToken cancellation = default)
     {
         var catalog = ActiveCatalog(cancellation);
-        var aliases = catalog.Seats.Where(x => !x.Archived).ToDictionary(x => x.Id, x => x.Alias);
-        var capabilities = adapters.List().ToDictionary(x => x.Id, x => x.Capabilities);
-        return new(catalog.Sessions.Where(x => aliases.ContainsKey(x.SeatId))
-            .Select(x => new TrayHibernateEntry(x.SeatId, x.Id, aliases[x.SeatId], State(x), "unknown",
-                capabilities.GetValueOrDefault(x.Adapter).HasFlag(Capability.GracefulClose)))
+        var seats = catalog.Seats.Where(x => !x.Archived).ToDictionary(x => x.Id);
+        var definitions = adapters.List().ToDictionary(x => x.Id);
+        return new(catalog.Sessions.Where(x => seats.ContainsKey(x.SeatId))
+            .Select(x => new TrayHibernateEntry(x.SeatId, x.Id, seats[x.SeatId].Alias,
+                FleetState.Resolve(seats[x.SeatId], x, definitions.GetValueOrDefault(x.Adapter)), "unknown",
+                (definitions.GetValueOrDefault(x.Adapter)?.Capabilities ?? Capability.None).HasFlag(Capability.GracefulClose)))
             .OrderBy(x => x.Alias, StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
@@ -122,17 +131,24 @@ public sealed class TrayFleetService(RegistryStore store, Adapters adapters)
         store.Paths.Locked(() =>
         {
             var current = LoadPreferences();
+            var mode = patch.Mode ?? current.Mode;
             var updated = new TrayPreferences(patch.PrivacyMode ?? current.PrivacyMode,
-                patch.CloseBehavior ?? current.CloseBehavior, patch.StartAtSignIn ?? current.StartAtSignIn);
-            if (!Enum.IsDefined(updated.CloseBehavior)) throw new InputException("Invalid tray close behavior.");
+                patch.CloseBehavior ?? current.CloseBehavior,
+                mode == OperatingMode.LightweightTray && (patch.StartAtSignIn ?? current.StartAtSignIn), mode);
+            if (!Enum.IsDefined(updated.CloseBehavior) || mode is null || !Enum.IsDefined(mode.Value))
+                throw new InputException("Invalid operating mode or dashboard close behavior.");
             RuntimePaths.WriteJson(store.Paths.At("tray-preferences.json"), updated);
             return updated;
         }, cancellation);
 
-    private TrayPreferences LoadPreferences()
+    public TrayPreferences LoadPreferences()
     {
         var file = store.Paths.At("tray-preferences.json");
-        return File.Exists(file) ? RuntimePaths.ReadJson<TrayPreferences>(file, 4096) : new();
+        var saved = File.Exists(file) ? RuntimePaths.ReadJson<TrayPreferences>(file, 4096) : new();
+        var mode = saved.Mode ?? (saved.StartAtSignIn || saved.CloseBehavior != TrayCloseBehavior.Close
+            ? OperatingMode.LightweightTray : OperatingMode.LauncherOnly);
+        if (!Enum.IsDefined(mode) || !Enum.IsDefined(saved.CloseBehavior)) throw new InputException("Invalid operating preferences.");
+        return saved with { Mode = mode, StartAtSignIn = mode == OperatingMode.LightweightTray && saved.StartAtSignIn };
     }
 
     private Catalog ActiveCatalog(CancellationToken cancellation)
@@ -160,15 +176,6 @@ public sealed class TrayFleetService(RegistryStore store, Adapters adapters)
         return new(Environment.WorkingSet, measured == 0 && active.Count > 0 ? null : bytes,
             measured, active.Count, complete);
     }
-
-    private static TraySeatState State(Session? session) => session?.State switch
-    {
-        null => TraySeatState.Standby,
-        SessionState.Running => TraySeatState.Running,
-        SessionState.Launching => TraySeatState.Launching,
-        SessionState.Stopping => TraySeatState.Stopping,
-        _ => TraySeatState.Unknown
-    };
 
     private static string? SafeLabel(string? label)
     {

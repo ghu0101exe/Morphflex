@@ -94,7 +94,7 @@ internal static class Program
             reviewed.All(x => x is not null && x.SeatId != Guid.Empty && x.SessionId != Guid.Empty) &&
             reviewed.Select(x => x.SeatId).Distinct().Count() == reviewed.Length,
         { Operation: "setPreferences", IncludeResources: null, Reviewed: null, Target: null, Preferences: { } preferences } =>
-            preferences.PrivacyMode.HasValue || preferences.CloseBehavior.HasValue || preferences.StartAtSignIn.HasValue,
+            preferences.PrivacyMode.HasValue || preferences.CloseBehavior.HasValue || preferences.StartAtSignIn.HasValue || preferences.Mode.HasValue,
         _ => false
     };
 

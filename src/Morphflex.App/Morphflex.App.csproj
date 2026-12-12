@@ -3,6 +3,7 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>Morphflex</AssemblyName>
     <UseWPF>true</UseWPF>
+    <StartupObject>Morphflex.App.Program</StartupObject>
     <ApplicationIcon>../../assets/icons/Morphflex.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>

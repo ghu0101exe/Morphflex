@@ -13,11 +13,23 @@ public partial class App : Application
     {
         var started = Stopwatch.GetTimestamp();
         base.OnStartup(e);
-        Shortcuts.SetManagerIdentity();
+        NativeTheme.ApplySystemAppearance();
+        SystemParameters.StaticPropertyChanged += NativeTheme.SystemAppearanceChanged;
         RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
         var view = new MainWindow();
         MainWindow = view;
+        view.SourceInitialized += (_, _) => Shortcuts.SetManagerWindowIdentity(new WindowInteropHelper(view).Handle, true);
+        view.Closing += (_, args) =>
+        {
+            if (!args.Cancel) Shortcuts.SetManagerWindowIdentity(new WindowInteropHelper(view).Handle, false);
+        };
         view.Show();
         view.Begin(e.Args, started);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        SystemParameters.StaticPropertyChanged -= NativeTheme.SystemAppearanceChanged;
+        base.OnExit(e);
     }
 }

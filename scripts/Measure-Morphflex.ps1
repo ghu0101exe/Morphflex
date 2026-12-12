@@ -11,7 +11,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $scriptRoot = Split-Path -Parent $PSScriptRoot
 $exe = (Resolve-Path -LiteralPath $Executable).Path
-$target = Join-Path $scriptRoot ('.tooling/benchmark/' + [Guid]::NewGuid().ToString('N'))
+. (Join-Path $PSScriptRoot 'LocalPaths.ps1')
+$target = Join-Path $morphflexTestRoot ('benchmark/' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $target -Force | Out-Null
 $runtime = Join-Path $target 'runtime'
 Add-Type -TypeDefinition @'

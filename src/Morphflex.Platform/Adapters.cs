@@ -82,8 +82,11 @@ public sealed class Adapters(RuntimePaths paths)
                     throw new InputException("This profile belongs to another browser installation. Choose that executable or create a new seat.");
             }
             else RuntimePaths.WriteJson(profile, new BrowserProfile(executable), overwrite: false);
+            var browserDirectory = paths.BrowserDirectory(seat.Id);
+            Directory.CreateDirectory(browserDirectory);
+            RuntimePaths.Inspect(browserDirectory);
             return new(executable, work, [
-                $"--user-data-dir={paths.SeatDirectory(seat.Id, "browser")}",
+                $"--user-data-dir={browserDirectory}",
                 $"--app={Rules.Https(url).AbsoluteUri}", "--no-first-run"
             ], environment, false);
         }

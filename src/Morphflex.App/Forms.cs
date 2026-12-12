@@ -8,9 +8,10 @@ namespace Morphflex.App;
 internal sealed class EditorForm : Window
 {
     private readonly StackPanel fields = new();
+    public Button SaveButton { get; }
     private static string L(string key) => Localization.Get(key);
 
-    public EditorForm(Window owner, string title)
+    public EditorForm(Window owner, string title, string saveLabel = "Save")
     {
         Owner = owner;
         Title = L(title);
@@ -19,13 +20,16 @@ internal sealed class EditorForm : Window
         MaxHeight = SystemParameters.WorkArea.Height * .92;
         MinHeight = 260;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = (Brush)Application.Current.Resources["Base"];
-        Foreground = (Brush)Application.Current.Resources["Primary"];
-        var layout = new DockPanel { Margin = new Thickness(16) };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var save = new Button { Content = L("Save"), IsDefault = true };
-        save.Click += (_, _) => DialogResult = true;
-        actions.Children.Add(save);
+        ShowInTaskbar = false;
+        NativeTheme.Attach(this);
+        var layout = new DockPanel { Margin = new Thickness(23, 18, 17, 14) };
+        var heading = new TextBlock { Text = Title, Style = (Style)FindResource("PageHeading"), Margin = new Thickness(0, 0, 0, 13) };
+        DockPanel.SetDock(heading, Dock.Top);
+        layout.Children.Add(heading);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 13, 0, 0) };
+        SaveButton = new Button { Content = L(saveLabel), IsDefault = true, Style = (Style)FindResource("PrimaryButton") };
+        SaveButton.Click += (_, _) => DialogResult = true;
+        actions.Children.Add(SaveButton);
         actions.Children.Add(new Button { Content = L("Cancel"), IsCancel = true });
         DockPanel.SetDock(actions, Dock.Bottom);
         layout.Children.Add(actions);
@@ -40,11 +44,20 @@ internal sealed class EditorForm : Window
     public T Field<T>(string label, T control) where T : FrameworkElement
     {
         System.Windows.Automation.AutomationProperties.SetAutomationId(control, label);
-        var caption = new Label { Content = L(label), Target = control, Foreground = Foreground, Padding = new Thickness(0, 6, 0, 3) };
+        var caption = new Label { Content = L(label), Target = control, Padding = new Thickness(0, 6, 0, 3) };
         fields.Children.Add(caption);
         control.Margin = new Thickness(0, 0, 0, 3);
         fields.Children.Add(control);
         return control;
+    }
+
+    public void SetFieldVisible(FrameworkElement control, bool visible)
+    {
+        var field = control.Parent is DockPanel row ? row : control;
+        int index = fields.Children.IndexOf(field);
+        if (index < 1) return;
+        var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        fields.Children[index - 1].Visibility = field.Visibility = visibility;
     }
 
     public TextBox Text(string label, string? value = null, bool multi = false) => Field(label, new TextBox

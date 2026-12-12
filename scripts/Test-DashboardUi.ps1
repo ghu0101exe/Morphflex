@@ -20,7 +20,7 @@ function Wait-Ui([scriptblock]$Check) {
         if ($proc.HasExited) { throw "Dashboard exited with code $($proc.ExitCode)." }
         Start-Sleep -Milliseconds 100
     }
-    throw 'Timed out waiting for the expected UI element.'
+    throw "Timed out waiting for the expected UI element at line $($MyInvocation.ScriptLineNumber)."
 }
 function Find-Name($Base, [string]$Name) {
     $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $Name)
@@ -69,12 +69,29 @@ try {
     Wait-Ui { Find-Name $window $messages.Backup } | Out-Null
     "PASS navigation into real settings"
     $language = Wait-Ui { Find-Id $window 'LanguageChoice' }
+    $language.SetFocus()
     $language.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $english = Wait-Ui { Find-Selectable $window ([Windows.Automation.AutomationElement]::NameProperty) 'English' }
+    $english = Wait-Ui {
+        $property = [Windows.Automation.AutomationElement]::NameProperty
+        $selected = Find-Selectable $window $property 'English'
+        if ($selected) { return $selected }
+        $sameProcess = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
+        foreach ($surface in [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $sameProcess)) {
+            $selected = Find-Selectable $surface $property 'English'
+            if ($selected) { return $selected }
+        }
+    }
     Select-Ui $english
     Click-Ui (Wait-Ui { Find-Name $window $messages.Save })
     Wait-Ui { Find-Name $window 'Export metadata' } | Out-Null
     "PASS switched to English at runtime"
+    foreach ($page in 'Accounts','Sessions','Security','Settings') {
+        Wait-Ui { Find-Selectable $window ([Windows.Automation.AutomationElement]::AutomationIdProperty) $page } | Out-Null
+    }
+    if ((Find-Id $window 'AiAssets') -or (Find-Name $window 'AI Assets') -or (Find-Name $window 'API service')) {
+        throw 'Retired workspaces are still exposed in the Dashboard.'
+    }
+    "PASS existing Accounts, Sessions, Security and Settings navigation, with retired workspaces removed"
     if ($DailyUse) {
         Select-Ui (Wait-Ui { Find-Selectable $window ([Windows.Automation.AutomationElement]::AutomationIdProperty) 'Accounts' })
         Click-Ui (Wait-Ui { Find-Name $window 'New account' })

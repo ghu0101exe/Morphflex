@@ -1,5 +1,7 @@
 # v0.2.0 backlog
 
+These work items belong to the local solo workstream. The original A and B assignments are historical.
+
 These work items supplement existing release work and provider limitations.
 
 | ID | Owner | Work | Dependencies and exit evidence |
@@ -15,7 +17,7 @@ These work items supplement existing release work and provider limitations.
 | MF-025 | A | Performance and security hardening | 100-seat fixture, concurrency, protocol validation, privacy, unattended-network checks and baseline regression |
 | MF-026 | A + B | Integrated native Windows fleet acceptance | Release test matrix on Windows 10/11. Run published workflows with synthetic profiles |
 
-## Source ownership
+## Historical source ownership
 
 | Area | Owner |
 |---|---|
@@ -24,4 +26,4 @@ These work items supplement existing release work and provider limitations.
 | `Morphflex.App` dashboard integration at close and activation boundaries and existing `Morphflex.Platform/Shortcuts.cs` | B, coordinating changes to shared contracts with A |
 | Shared protocol schema, release packaging and acceptance | Joint review. A owns compatibility and service behavior. B owns the Windows client and UI verification |
 
-Branches remain `feat/core-performance` and `feat/windows-integration`. Reconcile shared foundation changes with normal merges. Use behavioral fixtures while the other branch's changes are in review.
+Use local behavioral fixtures and source checkpoints for ongoing development. [Local development](COLLABORATION.md)

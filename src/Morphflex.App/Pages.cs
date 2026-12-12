@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.IO;
 using System.Net;
 using System.Windows;
@@ -131,7 +132,8 @@ public partial class MainWindow
             var seat = new Seat(item?.Id ?? Guid.NewGuid(), aliasText, nameText, info.Provider, info.Id, account?.Id,
                 Blank(working.Text), Blank(executable.Text), info.Id == "custom-web" ? Blank(url.Text) : null,
                 argumentBox.IsEnabled ? argumentBox.Text.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries) : [],
-                Split(tags.Text), Blank(badge.Text) ?? generatedBadge, badgeColor.Text.Trim(), item?.Created ?? now, now);
+                Split(tags.Text), Blank(badge.Text) ?? generatedBadge, badgeColor.Text.Trim(), item?.Created ?? now, now,
+                Appearance: item?.Appearance);
             Adapters.Validate(seat);
             Store.SaveSeat(seat, account);
             return Task.FromResult(L("Saved"));
@@ -146,129 +148,291 @@ public partial class MainWindow
         var dock = new DockPanel();
         var actions = Toolbar(dock);
         var active = catalog.Sessions.Where(x => x.State is SessionState.Running or SessionState.Stopping or SessionState.Unknown or SessionState.Launching).ToArray();
-        var names = catalog.Seats.ToDictionary(x => x.Id, x => x.Alias);
-        var list = new ListBox();
-        var rows = catalog.Sessions.Select(item => new Choice(item.Id.ToString(), SessionLine(item, names.GetValueOrDefault(item.SeatId, "")))).ToArray();
-        list.ItemsSource = rows;
+        var seats = catalog.Seats.ToDictionary(x => x.Id);
+        string Alias(Session session) => seats.GetValueOrDefault(session.SeatId)?.Alias ?? session.Adapter;
+        var activeIds = active.Select(x => x.Id).ToHashSet();
+        SessionDisplay[] rows = [];
+        var list = new ListBox { ItemTemplate = (DataTemplate)FindResource("SessionRow") };
+        var heading = new TextBlock { Style = (Style)FindResource("SectionHeading"), Margin = new Thickness(0, 1, 0, 8) };
+        DockPanel.SetDock(heading, Dock.Top);
+        dock.Children.Add(heading);
+        var summary = Note("SessionSampleHelp");
+        summary.Margin = new Thickness(0, 0, 0, 9);
+        DockPanel.SetDock(summary, Dock.Top);
+        dock.Children.Add(summary);
+
+        Add(actions, "Hibernate", async () => await StopSessions(active.Select(x => (x, Alias(x))).ToArray(), true),
+            "PrimaryButton").IsEnabled = active.Length > 0;
         Add(actions, "Reload", async () => await Work(() => Task.FromResult(L("Reloaded"))));
         Add(actions, "Resources", async () => await Work(async () =>
         {
-            var summary = await Task.Run(() => active.Select(x => (Session: x, Sample: Sessions.Resource(x))).ToArray(), WorkToken);
-            var total = summary.Where(x => x.Sample is not null).Select(x => x.Sample!).ToArray();
+            var selected = (list.SelectedItem as SessionDisplay)?.Item.Id;
+            var samples = await Task.Run(() => active.ToDictionary(x => x.Id, Sessions.Resource), WorkToken);
             using var dashboard = Process.GetCurrentProcess();
-            var manager = $"MORPHFLEX · {MiB(dashboard.WorkingSet64)} MiB WS · {MiB(dashboard.PrivateMemorySize64)} MiB private";
-            var fleet = active.Length > 0 && total.Length == 0 ? L("Unavailable") :
-                $"{total.Sum(x => x.ProcessCount)} {L("Processes")} · {MiB(total.Sum(x => x.WorkingSet))} MiB WS · {MiB(total.Sum(x => x.PrivateBytes))} MiB private";
-            var title = manager + "\n" + L("ManagedFleet") + " · " + fleet +
-                (total.Length < active.Length || total.Any(x => !x.Complete) ? " · " + L("Partial") : "");
-            MessageBox.Show(this, title + "\n\n" + string.Join("\n", summary.Select(x =>
-            {
-                var p = x.Sample;
-                return p is null ? $"{names.GetValueOrDefault(x.Session.SeatId)} · {L("Unavailable")}" :
-                    $"{names.GetValueOrDefault(x.Session.SeatId)} · {p.ProcessCount} PID · {MiB(p.WorkingSet)} MiB WS · " +
-                    $"{MiB(p.PrivateBytes)} MiB private · {p.Cpu.TotalSeconds:0.0}s CPU" + (p.Complete ? "" : $" · {L("Partial")}");
-            })), L("Resources"), MessageBoxButton.OK, MessageBoxImage.Information);
-            return title;
+            var successful = samples.Values.OfType<ResourceSample>().ToArray();
+            summary.Text = $"MORPHFLEX · {MiB(dashboard.WorkingSet64)} MiB  |  {L("ManagedFleet")} · " +
+                (active.Length > 0 && successful.Length == 0 ? L("Unavailable") :
+                    $"{MiB(successful.Sum(x => x.WorkingSet))} MiB · {successful.Sum(x => x.ProcessCount)} {L("Processes")}") +
+                (successful.Length < active.Length || successful.Any(x => !x.Complete) ? $" · {L("Partial")}" : "");
+            RenderRows(samples, selected);
+            return L("ResourcesUpdated");
         }, reload: false));
+        var activate = Add(actions, "ActivateWindow", async () =>
+        {
+            if (list.SelectedItem is SessionDisplay row) await ActivateSeat(row.Item);
+        });
         var close = Add(actions, "CloseSessions", async () =>
         {
-            if (list.SelectedItem is not Choice selected) return;
-            var item = active.FirstOrDefault(x => x.Id.ToString() == selected.Key);
-            if (item is not null) await StopSessions([(item, names.GetValueOrDefault(item.SeatId, item.Adapter))], false);
+            if (list.SelectedItem is SessionDisplay row) await StopSessions([(row.Item, row.Alias)], false);
         });
+        activate.IsEnabled = false;
         close.IsEnabled = false;
-        list.SelectionChanged += (_, _) => close.IsEnabled = list.SelectedItem is Choice x && active.Any(s => s.Id.ToString() == x.Key);
-        Add(actions, "Hibernate", async () => await StopSessions(active.Select(x =>
-            (x, names.GetValueOrDefault(x.SeatId, x.Adapter))).ToArray(), true)).IsEnabled = active.Length > 0;
-        dock.Children.Add(rows.Length == 0 ? Note("NoSession") : list);
+        list.SelectionChanged += (_, _) =>
+        {
+            var selected = (list.SelectedItem as SessionDisplay)?.Item;
+            activate.IsEnabled = selected?.State == SessionState.Running;
+            close.IsEnabled = selected is not null && active.Any(x => x.Id == selected.Id);
+        };
+        RenderRows(null);
+        dock.Children.Add(rows.Length == 0 ? EmptyPane("NoSessionsTitle", "NoSessionsHelp") : list);
         return dock;
+
+        void RenderRows(IReadOnlyDictionary<Guid, ResourceSample?>? samples, Guid? selected = null)
+        {
+            heading.Text = $"{L("SessionInventory")} · {active.Length} {L("ActiveSessions")}";
+            var now = DateTimeOffset.Now;
+            rows = catalog.Sessions.OrderByDescending(x => activeIds.Contains(x.Id)).ThenByDescending(x => x.Started).Select(item =>
+            {
+                var provider = Platform.Adapters.Providers.FirstOrDefault(x => x.Id == seats.GetValueOrDefault(item.SeatId)?.Provider)?.Name ?? item.Adapter;
+                var end = item.Ended ?? now;
+                var duration = end > item.Started ? end - item.Started : TimeSpan.Zero;
+                var sample = samples?.GetValueOrDefault(item.Id);
+                var living = activeIds.Contains(item.Id);
+                var ownership = sample is { ProcessCount: > 0 } ? L("JobVerified") :
+                    living && (item.State == SessionState.Unknown || samples is not null) ? L("ownership-unavailable") : living ? L("NotMeasured") : L("Stopped");
+                var resources = sample is null ? L(living && samples is null ? "NotMeasured" : "Unavailable") :
+                    $"{MiB(sample.WorkingSet)} MiB · {sample.ProcessCount} PID" + (sample.Complete ? "" : $" · {L("Partial")}");
+                var resourceDetail = sample is null ? resources :
+                    $"{resources} · {MiB(sample.PrivateBytes)} MiB {L("PrivateMemory")} · {sample.Cpu.TotalSeconds:0.0}s CPU";
+                var elapsed = duration.ToString(duration.Days > 0 ? @"d\.hh\:mm\:ss" : @"hh\:mm\:ss");
+                return new SessionDisplay(item, Alias(item), provider, L(item.State.ToString()), item.ProjectPath,
+                    elapsed, ownership, resources, resourceDetail);
+            }).ToArray();
+            list.ItemsSource = rows;
+            list.SelectedItem = rows.FirstOrDefault(x => x.Item.Id == selected);
+        }
     }
 
-    private static string SessionLine(Session session, string alias) =>
-        $"{alias}   ·   {L(session.State.ToString())}   ·   {session.Started.LocalDateTime:g}" +
-        (session.Ended is { } end ? $"  →  {end.LocalDateTime:g}" : "") + $"   ·   {session.ProjectPath}";
+    private sealed record SessionDisplay(Session Item, string Alias, string Provider, string State, string Project,
+        string Duration, string Ownership, string Resources, string ResourceDetail);
 
     private UIElement SecurityPage()
     {
-        var dock = new DockPanel();
-        var tools = Toolbar(dock);
-        Add(tools, "OpenRuntime", () => FolderTask(Store.Paths.Root));
-        Add(tools, "Diagnostics", async () =>
+        var root = new StackPanel { MaxWidth = 800, HorizontalAlignment = HorizontalAlignment.Left };
+        var storage = Section(root, "RuntimeStorage");
+        storage.Children.Add(ValueText(Store.Paths.Root));
+        storage.Children.Add(Note("RuntimeSecurity"));
+        Add(storage, "OpenRuntime", () => FolderTask(Store.Paths.Root)).HorizontalAlignment = HorizontalAlignment.Left;
+        var policy = Section(root, "SecurityBoundaries");
+        policy.Children.Add(Note("SecurityText"));
+        var seatStatus = Section(root, "SeatProfileStatus");
+        foreach (var seat in catalog.Seats.Where(x => !x.Archived))
         {
-            var form = Form("Diagnostics");
-            form.Height = 240;
-            var url = form.Text("ServiceUrl", "https://chatgpt.com/");
-            if (form.ShowDialog() != true || !Confirm("Diagnostics", L("DnsConfirm"))) return;
-            await Work(async () =>
-            {
-                var host = Rules.Https(url.Text).DnsSafeHost;
-                using var time = CancellationTokenSource.CreateLinkedTokenSource(WorkToken);
-                time.CancelAfter(TimeSpan.FromSeconds(8));
-                Store.Audit("dns-diagnostic-requested");
-                var addresses = await Dns.GetHostAddressesAsync(host, time.Token);
-                return $"{host} · {addresses.Length} {L("DnsAddresses")}";
-            }, reload: false);
-        });
-        var text = L("SecurityText") + "\n\n" + Store.Paths.Root + "\n\n" + string.Join("\n", catalog.Seats.Select(seat =>
+            var capabilities = adapterMap.GetValueOrDefault(seat.Adapter)?.Capabilities ?? Capability.None;
+            string support = capabilities.HasFlag(Capability.SeparateProfile) ? "ProfileSupported" : "ProfileUnavailable";
+            var auth = seat.Authentication?.State.ToString() ?? "Unverified";
+            seatStatus.Children.Add(ValueText($"{seat.Alias}  ·  {L(support)}  ·  {L(auth)}"));
+        }
+        if (!catalog.Seats.Any(x => !x.Archived)) seatStatus.Children.Add(Note("NoSeatsHelp"));
+        return Scrollable(root);
+    }
+
+    private async Task DnsDiagnostic()
+    {
+        var form = Form("Diagnostics");
+        form.Height = 290;
+        var url = form.Text("ServiceUrl", "https://chatgpt.com/");
+        if (form.ShowDialog() != true || !Confirm("Diagnostics", L("DnsConfirm"))) return;
+        await Work(async () =>
         {
-            var flags = adapterMap.GetValueOrDefault(seat.Adapter)?.Capabilities;
-            return $"{seat.Alias} · {L(flags?.HasFlag(Capability.SeparateProfile) == true ? "ProfileConfigured" : "ProfileUnavailable")}";
-        }));
-        dock.Children.Add(Scrollable(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }));
-        return dock;
+            var host = Rules.Https(url.Text).DnsSafeHost;
+            using var time = CancellationTokenSource.CreateLinkedTokenSource(WorkToken);
+            time.CancelAfter(TimeSpan.FromSeconds(8));
+            Store.Audit("dns-diagnostic-requested");
+            var addresses = await Dns.GetHostAddressesAsync(host, time.Token);
+            return $"{host} · {addresses.Length} {L("DnsAddresses")}";
+        }, reload: false);
     }
 
     private UIElement SettingsPage()
     {
         var dock = new DockPanel();
-        var root = new StackPanel { MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
-        var lang = new ComboBox { ItemsSource = new[] { new Choice("en", "English"), new Choice("vi", "Tiếng Việt") },
-            SelectedIndex = settings.Language == "vi" ? 1 : 0, Width = 165, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 12) };
-        AutomationProperties.SetAutomationId(lang, "LanguageChoice");
-        var compact = new CheckBox { Content = L("Compact"), IsChecked = settings.Compact, Margin = new Thickness(0, 0, 0, 8) };
-        var used = new CheckBox { Content = L("DisplayUsed"), IsChecked = settings.ShowUsed, Margin = new Thickness(0, 0, 0, 12) };
-        root.Children.Add(new TextBlock { Text = L("Language") });
-        root.Children.Add(lang);
-        root.Children.Add(compact);
-        root.Children.Add(used);
-        var buttons = new WrapPanel();
-        Add(buttons, "Save", async () => await Work(() =>
+        var actions = Toolbar(dock);
+        var root = new StackPanel { MaxWidth = 800, HorizontalAlignment = HorizontalAlignment.Left };
+        var general = Section(root, "General");
+        general.Children.Add(Note("GeneralSettingsHelp"));
+        var operating = new StackPanel();
+        root.Children.Add(operating);
+
+        var language = Section(root, "Language");
+        var lang = new ComboBox
         {
-            settings = new(SelectedKey(lang), compact.IsChecked == true, used.IsChecked == true);
-            Store.SaveSettings(settings);
-            Localization.Set(settings.Language);
-            ConfigureNavigation();
-            PopulateFilters();
-            RenderPage();
-            return Task.FromResult(L("Saved"));
-        }, reload: false));
-        Add(buttons, "Backup", async () =>
+            ItemsSource = new[] { new Choice("en", "English"), new Choice("vi", "Tiếng Việt") },
+            SelectedIndex = settings.Language == "vi" ? 1 : 0, Width = 165, HorizontalAlignment = HorizontalAlignment.Left
+        };
+        AutomationProperties.SetAutomationId(lang, "LanguageChoice");
+        AutomationProperties.SetName(lang, L("Language"));
+        language.Children.Add(lang);
+
+        var storage = Section(root, "RuntimeStorage");
+        storage.Children.Add(ValueText(Store.Paths.Root));
+        storage.Children.Add(Note("RuntimeHelp"));
+        var storageActions = Row(storage);
+        Add(storageActions, "OpenRuntime", () => FolderTask(Store.Paths.Root));
+        Add(storageActions, "ChangeRuntime", ChooseRuntimeAsync);
+        Add(storageActions, "Backup", async () =>
         {
             var dialog = new SaveFileDialog { AddExtension = true, Filter = "JSON (*.json)|*.json", FileName = "morphflex-backup.json" };
             if (dialog.ShowDialog(this) == true) await Work(() =>
             {
-                Assets.ExportMetadata(dialog.FileName);
+                MetadataBackup.ExportMetadata(dialog.FileName);
                 return Task.FromResult(L("Saved"));
             }, reload: false);
         });
-        Add(buttons, "Restore", async () =>
+        Add(storageActions, "Restore", async () =>
         {
             var file = PickFile("JSON (*.json)|*.json");
             if (file is null || !Confirm("Restore", L("RestoreConfirm"))) return;
             await Work(async () =>
             {
-                var count = await Task.Run(() => Assets.ImportMetadata(file, Adapters), WorkToken);
+                var count = await Task.Run(() => MetadataBackup.ImportMetadata(file, Adapters), WorkToken);
                 settings = Store.LoadSettings();
                 Localization.Set(settings.Language);
                 ConfigureNavigation();
                 return $"{L("Restored")} {count}";
             });
         });
-        Add(buttons, "OpenRuntime", () => FolderTask(Store.Paths.Root));
-        Add(buttons, "ChangeRuntime", ChooseRuntimeAsync);
-        root.Children.Add(buttons);
-        root.Children.Add(new TextBlock { Text = Store.Paths.Root + "\n" + L("RuntimeHelp"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
-        dock.Children.Add(root);
+
+        var appearance = Section(root, "Appearance");
+        var compact = new CheckBox { Content = L("Compact"), IsChecked = settings.Compact, Margin = new Thickness(0, 5, 0, 9) };
+        var used = new CheckBox { Content = L("DisplayUsed"), IsChecked = settings.ShowUsed, Margin = new Thickness(0, 0, 0, 7) };
+        appearance.Children.Add(compact);
+        appearance.Children.Add(used);
+
+        var tray = Section(operating, "WindowsTray");
+        var fleet = new TrayFleetService(Store, Adapters);
+        var preferences = fleet.LoadPreferences();
+        var mode = new ComboBox
+        {
+            ItemsSource = Enum.GetValues<OperatingMode>().Select(x => new Choice(x.ToString(), L(x.ToString()))).ToArray(),
+            SelectedIndex = (int)preferences.Mode!.Value, HorizontalAlignment = HorizontalAlignment.Left,
+            Width = 245, Margin = new Thickness(0, 5, 0, 7)
+        };
+        AutomationProperties.SetName(mode, L("OperatingMode"));
+        AutomationProperties.SetAutomationId(mode, "OperatingModeChoice");
+        tray.Children.Add(Note("OperatingMode"));
+        tray.Children.Add(mode);
+        var modeHelp = Note("LauncherOnlyHelp");
+        tray.Children.Add(modeHelp);
+        var closeBehavior = new ComboBox
+        {
+            ItemsSource = new[] { new Choice("close", L("CloseDashboard")), new Choice("tray", L("KeepTray")), new Choice("ask", L("AskClose")) },
+            SelectedIndex = (int)preferences.CloseBehavior, HorizontalAlignment = HorizontalAlignment.Left,
+            Width = 245, Margin = new Thickness(0, 5, 0, 9)
+        };
+        AutomationProperties.SetName(closeBehavior, L("DashboardCloseBehavior"));
+        tray.Children.Add(Note("DashboardCloseBehavior"));
+        tray.Children.Add(closeBehavior);
+        var privacy = new CheckBox { Content = L("TrayPrivacy"), IsChecked = preferences.PrivacyMode, Margin = new Thickness(0, 2, 0, 7) };
+        var startup = new CheckBox { Content = L("TraySignInStartup"), IsChecked = preferences.StartAtSignIn, Margin = new Thickness(0, 2, 0, 7) };
+        tray.Children.Add(privacy);
+        tray.Children.Add(startup);
+        var trayActions = Row(tray);
+        var startTray = Add(trayActions, "StartTray", async () => await Work(async () =>
+        {
+            await SaveTrayPreferences();
+            return await TrayIntegration.StartAndConfirmAsync(Store.Paths, WorkToken) ? L("TrayReady") :
+                throw new InputException(L("TrayStartFailed"));
+        }, reload: false));
+        var stopTray = Add(trayActions, "StopTray", async () => await Work(async () =>
+            await TrayIntegration.StopAndConfirmAsync(Store.Paths, WorkToken) ? L("TrayStopped") :
+                throw new InputException(L("TrayStopFailed")), reload: false));
+        stopTray.IsEnabled = TrayIntegration.Available;
+        mode.SelectionChanged += (_, _) => UpdateTrayControls();
+        UpdateTrayControls();
+        if (!TrayIntegration.Available) tray.Children.Add(Note("TrayUnavailable"));
+
+        OperatingMode SelectedMode() => Enum.Parse<OperatingMode>(SelectedKey(mode));
+
+        void UpdateTrayControls()
+        {
+            var selected = SelectedMode();
+            modeHelp.Text = L(selected + "Help");
+            bool trayEnabled = selected == OperatingMode.LightweightTray && TrayIntegration.Available;
+            startTray.IsEnabled = startup.IsEnabled = closeBehavior.IsEnabled = privacy.IsEnabled = trayEnabled;
+        }
+
+        async Task SaveTrayPreferences()
+        {
+            var selected = SelectedMode();
+            var next = new TrayPreferences(privacy.IsChecked == true, (TrayCloseBehavior)closeBehavior.SelectedIndex,
+                selected == OperatingMode.LightweightTray && startup.IsChecked == true, selected);
+            if (next != preferences)
+            {
+                if (next.StartAtSignIn != preferences.StartAtSignIn)
+                    Shortcuts.SetTrayStartup(Store.Paths, TrayIntegration.Executable, next.StartAtSignIn);
+                try { fleet.UpdatePreferences(new(next.PrivacyMode, next.CloseBehavior, next.StartAtSignIn, next.Mode)); }
+                catch
+                {
+                    if (next.StartAtSignIn != preferences.StartAtSignIn)
+                        Shortcuts.SetTrayStartup(Store.Paths, TrayIntegration.Executable, preferences.StartAtSignIn);
+                    throw;
+                }
+                preferences = next;
+            }
+            if (selected != OperatingMode.LightweightTray)
+            {
+                startup.IsChecked = false;
+                if (!await TrayIntegration.StopAndConfirmAsync(Store.Paths, WorkToken))
+                    throw new InputException(L("TrayStopFailed"));
+            }
+        }
+
+        var integration = Section(root, "ApplicationIntegration");
+        integration.Children.Add(Note("IntegrationHelp"));
+        var manifests = Adapters.Extensions();
+        foreach (var item in manifests) integration.Children.Add(ValueText($"{item.Name} · {item.Id} · {item.Website}"));
+        Add(Row(integration), "ImportManifest", async () =>
+        {
+            var file = PickFile("JSON (*.json)|*.json");
+            if (file is null) return;
+            await Work(() =>
+            {
+                var item = Adapters.ImportExtension(file);
+                return Task.FromResult(item.Name + " · " + L("Saved"));
+            });
+        });
+
+        var diagnostics = Section(root, "DiagnosticsGroup");
+        diagnostics.Children.Add(Note("DiagnosticsHelp"));
+        Add(Row(diagnostics), "Diagnostics", DnsDiagnostic);
+        var about = Section(root, "About");
+        var version = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
+        about.Children.Add(ValueText($"MORPHFLEX {version}"));
+        about.Children.Add(Note("AboutDescription"));
+
+        Add(actions, "Save", async () => await Work(async () =>
+        {
+            await SaveTrayPreferences();
+            settings = new(SelectedKey(lang), compact.IsChecked == true, used.IsChecked == true);
+            Store.SaveSettings(settings);
+            Localization.Set(settings.Language);
+            ConfigureNavigation();
+            PopulateFilters();
+            RenderPage();
+            return L("Saved");
+        }, reload: false), "PrimaryButton");
+        dock.Children.Add(Scrollable(root));
         return dock;
     }
 
@@ -294,6 +458,7 @@ public partial class MainWindow
                 start.ArgumentList.Add("--root");
                 start.ArgumentList.Add(folder);
                 using var next = Process.Start(start) ?? throw new InputException(L("OperationError"));
+                mayClose = true;
                 Close();
                 return;
             }
@@ -302,161 +467,50 @@ public partial class MainWindow
         catch (Exception ex) { ShowError(ex); }
     }
 
-    private UIElement PluginsPage()
+    private static TextBlock ValueText(string value) => new()
     {
-        var dock = new DockPanel();
-        var actions = Toolbar(dock);
-        Add(actions, "ImportManifest", async () =>
-        {
-            var file = PickFile("JSON (*.json)|*.json");
-            if (file is null) return;
-            await Work(() =>
-            {
-                var item = Adapters.ImportExtension(file);
-                return Task.FromResult(item.Name + " · " + L("Saved"));
-            });
-        });
-        var items = Adapters.Extensions();
-        dock.Children.Add(items.Count == 0 ? Note("NoPlugins") : new ListBox
-        {
-            ItemsSource = items.Select(x => $"{x.Name}  ·  {x.Id}  ·  {x.Website}").ToArray()
-        });
-        return dock;
+        Text = value, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 5)
+    };
+
+    private Grid EmptyPane(string heading, string body)
+    {
+        var pane = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(16, 14, 16, 0) };
+        text.Children.Add(new TextBlock { Text = L(heading), Style = (Style)FindResource("SectionHeading") });
+        text.Children.Add(Note(body));
+        var border = new Border { Style = (Style)FindResource("Card"), Child = text, VerticalAlignment = VerticalAlignment.Top, Padding = new Thickness(0, 0, 0, 15) };
+        pane.Children.Add(border);
+        return pane;
     }
 
-    private UIElement AssetPage(AssetKind[] kinds)
+    private StackPanel Section(Panel parent, string title)
     {
-        var dock = new DockPanel();
-        var toolbar = new StackPanel();
-        DockPanel.SetDock(toolbar, Dock.Top);
-        dock.Children.Add(toolbar);
-        var actions = new WrapPanel();
-        toolbar.Children.Add(actions);
-        var search = new TextBox { Margin = new Thickness(0, 0, 5, 8), Width = 260, HorizontalAlignment = HorizontalAlignment.Left,
-            ToolTip = L("AssetSearch") };
-        toolbar.Children.Add(search);
-        var list = new ListBox();
-        dock.Children.Add(list);
-        var all = Store.Assets().Where(x => kinds.Contains(x.Kind)).ToArray();
-        var map = all.ToDictionary(x => x.Id);
-        SetAssetList();
-        search.TextChanged += (_, _) => SetAssetList();
-        list.SelectionChanged += (_, _) => ToggleActions();
-        void SetAssetList()
+        var contents = new StackPanel();
+        contents.Children.Add(new TextBlock
         {
-            list.ItemsSource = all.Where(x => search.Text.Length == 0 || x.Name.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase) ||
-                x.Tags.Any(tag => tag.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase)))
-                .Select(x => new Choice(x.Id.ToString(), $"{x.Name}  ·  {L(x.Kind.ToString())}  ·  v{x.Version}  ·  {string.Join(", ", x.Tags)}")).ToArray();
-        }
-        SharedAsset? Picked() => list.SelectedItem is Choice x ? map.GetValueOrDefault(Guid.Parse(x.Key)) : null;
-        void ToggleActions()
-        {
-            foreach (var button in actions.Children.OfType<Button>().Where(x => Equals(x.Tag, "needs-asset")))
-                button.IsEnabled = Picked() is not null;
-        }
-        void Needs(string label, Func<SharedAsset, Task> action)
-        {
-            var button = Add(actions, label, async () =>
-            {
-                if (Picked() is { } picked) await action(picked);
-            });
-            button.Tag = "needs-asset";
-            button.IsEnabled = false;
-        }
-        Add(actions, "NewAsset", () => EditAsset(null, kinds, null));
-        Add(actions, "ImportAsset", async () =>
-        {
-            var file = PickFile("Text, Markdown and JSON (*.txt;*.md;*.json)|*.txt;*.md;*.json");
-            if (file is null) return;
-            try { await EditAsset(null, kinds, Assets.ImportText(file)); }
-            catch (Exception ex) { ShowError(ex); }
+            Text = L(title), Style = (Style)FindResource("SectionHeading"), Margin = new Thickness(0, 0, 0, 7)
         });
-        Needs("Edit", item => EditAsset(item, kinds, null));
-        Needs("Export", async item =>
-        {
-            var file = new SaveFileDialog { FileName = item.Kind == AssetKind.Mcp ? "asset.json" : "asset.md" };
-            if (file.ShowDialog(this) == true) await Work(() =>
-            {
-                Assets.Export(item, file.FileName);
-                return Task.FromResult(L("Saved"));
-            }, reload: false);
-        });
-        Needs("Deploy", item => Deployment(item, rollback: false));
-        Needs("Rollback", item => Deployment(item, rollback: true));
-        return dock;
+        var divider = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 11, 0, 15), Child = contents };
+        divider.SetResourceReference(Border.BorderBrushProperty, "Line");
+        parent.Children.Add(divider);
+        return contents;
     }
 
-    private async Task EditAsset(SharedAsset? existing, AssetKind[] kinds, string? imported)
+    private static WrapPanel Row(Panel parent)
     {
-        var form = Form(existing is null ? "NewAsset" : "Edit");
-        var kind = form.Pick("AssetKind", kinds.Select(x => new Choice(x.ToString(), L(x.ToString()))).ToArray(),
-            existing is null ? 0 : Array.IndexOf(kinds, existing.Kind));
-        var name = form.Text("DisplayName", existing?.Name);
-        var tag = form.Text("Tags", existing is null ? null : string.Join(", ", existing.Tags));
-        var adapter = form.Text("Compatibility", existing is null ? null : string.Join(", ", existing.Adapters));
-        var content = form.Text("Content", imported ?? existing?.Body, multi: true);
-        if (existing is not null)
-        {
-            kind.IsEnabled = false;
-            var history = Store.AssetVersions(existing.Id);
-            var version = form.Pick("Versions", history.Select(x => "v" + x.Version + " · " + x.Updated.LocalDateTime.ToString("g")).ToArray());
-            version.SelectionChanged += (_, _) =>
-            {
-                if (version.SelectedIndex < 0) return;
-                var selected = history[version.SelectedIndex];
-                name.Text = selected.Name;
-                tag.Text = string.Join(", ", selected.Tags);
-                adapter.Text = string.Join(", ", selected.Adapters);
-                content.Text = selected.Body;
-            };
-        }
-        if (form.ShowDialog() != true) return;
-        await Work(() =>
-        {
-            Assets.Save(existing?.Id ?? Guid.NewGuid(), name.Text.Trim(), Enum.Parse<AssetKind>(SelectedKey(kind)),
-                existing?.Version ?? 0, content.Text, Split(tag.Text), Split(adapter.Text));
-            return Task.FromResult(L("Saved"));
-        });
-    }
-
-    private async Task Deployment(SharedAsset asset, bool rollback)
-    {
-        if (catalog.Seats.Count == 0) { ShowStatus(L("EmptySeats"), true); return; }
-        var form = Form(rollback ? "Rollback" : "Deploy");
-        form.Height = 270;
-        var seats = catalog.Seats.ToArray();
-        var pick = form.Pick("Accounts", seats.Select(x => x.Alias + " · " + x.Name).ToArray());
-        if (form.ShowDialog() != true || pick.SelectedIndex < 0) return;
-        var seat = seats[pick.SelectedIndex];
-        try
-        {
-            if (rollback)
-            {
-                if (!Confirm("Rollback", seat.Alias + " · " + asset.Name + "\n\n" + L("RollbackConfirm"))) return;
-                await Work(() => { Assets.Rollback(seat.Id, asset.Id); return Task.FromResult(L("Saved")); }, reload: false);
-                return;
-            }
-            var preview = Assets.Preview(asset, seat);
-            if (preview.Conflict) { ShowStatus(L("DeployConflict") + " " + preview.Path, true); return; }
-            var network = preview.ConnectedService is { } endpoint ? $"\n\n{endpoint}\n{L("McpConnectionConfirm")}" : "";
-            var message = $"{seat.Alias} · {asset.Name} · v{asset.Version}\n\n{preview.Path}\nSHA-256  {preview.Sha256}\n\n{L("DeployConfirm")}{network}";
-            if (!Confirm("Deploy", message)) return;
-            await Work(() =>
-            {
-                Assets.Deploy(preview, authorizeConnection: preview.ConnectedService is not null);
-                return Task.FromResult(L("Saved"));
-            }, reload: false);
-        }
-        catch (Exception ex) { ShowError(ex); }
+        var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        parent.Children.Add(actions);
+        return actions;
     }
 
     private static ScrollViewer Scrollable(UIElement element) => new() { Content = element, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
-    private static TextBlock Note(string key) => new()
+    private static TextBlock Note(string key)
     {
-        Text = L(key), TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["Secondary"],
-        Margin = new Thickness(0, 7, 14, 0)
-    };
+        var text = new TextBlock { Text = L(key), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 7, 14, 0) };
+        text.SetResourceReference(TextBlock.ForegroundProperty, "Secondary");
+        return text;
+    }
 
     private static WrapPanel Toolbar(DockPanel dock)
     {
@@ -466,9 +520,10 @@ public partial class MainWindow
         return tools;
     }
 
-    private Button Add(Panel panel, string label, Func<Task> action)
+    private Button Add(Panel panel, string label, Func<Task> action, string? style = null)
     {
         var button = new Button { Content = L(label) };
+        if (style is not null) button.Style = (Style)FindResource(style);
         button.Click += async (_, _) =>
         {
             if (busy) return;

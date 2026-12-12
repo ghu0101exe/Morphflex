@@ -210,17 +210,23 @@ internal static class NativeJob
 
     public static bool TryActivate(TrayActivationTarget target)
     {
+        var window = VerifiedWindow(target);
+        if (window == IntPtr.Zero) return false;
+        if (IsIconic(window)) ShowWindowAsync(window, 9);
+        return SetForegroundWindow(window);
+    }
+
+    public static IntPtr VerifiedWindow(TrayActivationTarget target)
+    {
         if (target.Status != "available" || target.ProcessId is not { } pid ||
             !long.TryParse(target.WindowHandle, NumberStyles.None, CultureInfo.InvariantCulture, out long hwnd) ||
             !long.TryParse(target.ProcessStartFileTime, NumberStyles.None, CultureInfo.InvariantCulture, out long created))
-            return false;
+            return IntPtr.Zero;
         using var process = OpenProcess(QueryProcess, false, pid);
         if (process.IsInvalid || !GetProcessTimes(process, out long actual, out long exited, out _, out _) ||
-            exited != 0 || actual != created) return false;
+            exited != 0 || actual != created) return IntPtr.Zero;
         var window = new IntPtr(hwnd);
-        if (GetWindowThreadProcessId(window, out int owner) == 0 || owner != pid) return false;
-        if (IsIconic(window)) ShowWindowAsync(window, 9);
-        return SetForegroundWindow(window);
+        return GetWindowThreadProcessId(window, out int owner) != 0 && owner == pid && IsWindowVisible(window) ? window : IntPtr.Zero;
     }
 
     private static void VisitVisibleWindows(Handle job, Func<IntPtr, int, Handle, bool> visit)
