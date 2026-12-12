@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Dotnet = 'dotnet', [string]$Version = '0.1.0')
+param([string]$Dotnet = 'dotnet', [string]$Version = '0.1.0', [switch]$IncludeTrayBridge)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -9,7 +9,9 @@ $release = Join-Path $root "artifacts/release/$Version-$stamp"
 $payload = Join-Path $release 'Morphflex-win-x64'
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 
-foreach ($project in @('Morphflex.App', 'Morphflex.Launcher')) {
+$projects = @('Morphflex.App', 'Morphflex.Launcher')
+if ($IncludeTrayBridge) { $projects += 'Morphflex.TrayBridge' }
+foreach ($project in $projects) {
     & $Dotnet publish (Join-Path $root "src/$project") -o $payload -c Release --self-contained false "-p:Version=$Version" -p:DebugType=None
     if ($LASTEXITCODE -ne 0) { throw "Publishing $project failed with exit code $LASTEXITCODE." }
 }

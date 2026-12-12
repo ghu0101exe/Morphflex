@@ -10,3 +10,7 @@ Phase 10 produced an unsigned evaluation release. MORPHFLEX 0.1.0 has a working 
 - Git baseline is `8106f73` on `main`. Use `git log -1 --oneline -- docs/PROJECT_STATUS.md` to locate the release checkpoint. Runtime fixtures and release payloads remain outside Git.
 
 Next executable action for the operator is to launch the tested package and sign in through each intended provider. A full Win32 equivalent is the documented next engineering investigation for the memory and startup targets.
+
+## v0.2.0 Developer A checkpoint
+
+The [v0.2.0 requirements](requirements/V0.2-NATIVE-FLEET.md) and [ownership](BACKLOG.md) extend the verified 0.1.0 source. Developer A's branch supplies the [private local bridge](architecture/TRAY_PROTOCOL.md), shared quota and job services, and the [native feasibility evidence](testing/V0.2-TRAY-CORE-REPORT.md). The production Shell client, flyout, appearance editor, and Windows lifecycle belong to Developer B's branch. Full Windows 10/11 acceptance requires the integrated build. The [handoff](handoff/DEVELOPER-B.md) identifies B's next steps.

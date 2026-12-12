@@ -45,14 +45,16 @@ public sealed class RegistryStore
     private static IReadOnlyList<T> Read<T>(Sqlite db, string query, params string?[] args) =>
         db.Query(query, args).Select(value => JsonSerializer.Deserialize<T>(value, RuntimePaths.Json)!).ToArray();
 
-    public Catalog Catalog()
+    public Catalog Catalog(bool activeSessionsOnly = false)
     {
         using var db = Open();
         db.Script("BEGIN;");
         return new(Read<Seat>(db, "SELECT json FROM seats ORDER BY alias"),
             Read<Account>(db, "SELECT json FROM accounts ORDER BY provider"),
             Read<QuotaBucket>(db, "SELECT json FROM quotas"),
-            Read<Session>(db, "SELECT json FROM sessions ORDER BY active DESC, started DESC LIMIT 2000"));
+            Read<Session>(db, activeSessionsOnly
+                ? "SELECT json FROM sessions WHERE active=1 ORDER BY started DESC"
+                : "SELECT json FROM sessions ORDER BY active DESC, started DESC LIMIT 2000"));
     }
 
     public Seat? Seat(Guid id)

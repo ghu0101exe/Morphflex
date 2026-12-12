@@ -34,11 +34,15 @@ public sealed class SessionService(RegistryStore store, Adapters adapters)
         }
     }, token);
 
-    public void Recover() => store.Paths.Locked(() =>
+    public void Recover(CancellationToken cancellation = default) => store.Paths.Locked(() =>
     {
-        foreach (var session in store.Active()) Reconcile(session);
+        foreach (var session in store.Active())
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Reconcile(session);
+        }
         return 0;
-    });
+    }, cancellation);
 
     private Session Reconcile(Session session)
     {
@@ -84,10 +88,33 @@ public sealed class SessionService(RegistryStore store, Adapters adapters)
         catch (Exception e) when (e is Win32Exception or InputException) { return null; }
     }
 
-    public async Task<StopReport> StopAsync(Guid seatId, bool reviewed, CancellationToken token = default)
+    public TrayActivationTarget FindActivationTarget(Guid seatId, Guid sessionId, CancellationToken token = default) =>
+        store.Paths.Locked(() =>
+        {
+            var session = store.Active(seatId);
+            if (session is null || session.Id != sessionId) return new TrayActivationTarget("session-changed");
+            try
+            {
+                using var job = Open(session);
+                return job is null ? new("ownership-unavailable") : NativeJob.FindActivationTarget(job);
+            }
+            catch (Win32Exception) { return new("ownership-unavailable"); }
+        }, token);
+
+    public Task<StopReport> StopAsync(Guid seatId, bool reviewed, CancellationToken token = default) =>
+        StopCoreAsync(seatId, reviewed, null, token);
+
+    public Task<StopReport> StopReviewedAsync(Guid seatId, Guid sessionId, CancellationToken token = default) =>
+        StopCoreAsync(seatId, true, sessionId, token);
+
+    private async Task<StopReport> StopCoreAsync(Guid seatId, bool reviewed, Guid? expectedSessionId, CancellationToken token)
     {
         var session = store.Paths.Locked(() => store.Active(seatId), token);
         if (session is null) return new("already-stopped", null, null);
+        if (expectedSessionId is { } expected && session.Id != expected)
+            return new("session-changed", null, null);
+        if (expectedSessionId.HasValue && session.State == SessionState.Launching)
+            return new("session-busy", null, null);
         if (!reviewed) return new("activity-unknown", Resource(session), null);
         try
         {

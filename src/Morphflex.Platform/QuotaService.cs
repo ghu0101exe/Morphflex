@@ -8,20 +8,16 @@ namespace Morphflex.Platform;
 
 public sealed class QuotaService(RegistryStore store, Adapters adapters)
 {
-    private readonly SemaphoreSlim requests = new(2, 2);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> refreshing = new();
+    private readonly QuotaRefreshGate requests = new(store.Paths);
 
     public async Task<string> RefreshAsync(Seat seat, Account account, CancellationToken cancellation = default)
     {
         if (seat.Adapter != "codex-cli" || seat.AccountId != account.Id) return "quota-unavailable";
-        if (!refreshing.TryAdd(account.Id, 0)) return "refresh-busy";
-        try
-        {
-            await requests.WaitAsync(cancellation).ConfigureAwait(false);
-            try { return await RefreshCore(seat, account, cancellation).ConfigureAwait(false); }
-            finally { requests.Release(); }
-        }
-        finally { refreshing.TryRemove(account.Id, out _); }
+        cancellation.ThrowIfCancellationRequested();
+        using var accountLease = requests.TryAccount(account.Id);
+        if (accountLease is null) return "refresh-busy";
+        using var slot = await requests.WaitForSlotAsync(cancellation).ConfigureAwait(false);
+        return slot is null ? "refresh-busy" : await RefreshCore(seat, account, cancellation).ConfigureAwait(false);
     }
 
     private async Task<string> RefreshCore(Seat seat, Account account, CancellationToken cancellation)

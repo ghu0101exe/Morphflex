@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -186,6 +187,29 @@ internal static class NativeJob
     public static int CloseWindows(Handle job)
     {
         int count = 0;
+        VisitVisibleWindows(job, (window, _, _) =>
+        {
+            if (PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) count++;
+            return true;
+        });
+        return count;
+    }
+
+    public static TrayActivationTarget FindActivationTarget(Handle job)
+    {
+        TrayActivationTarget? target = null;
+        VisitVisibleWindows(job, (window, pid, native) =>
+        {
+            if (!GetProcessTimes(native, out long start, out long exited, out _, out _) || exited != 0) return true;
+            target = new("available", window.ToInt64().ToString(CultureInfo.InvariantCulture),
+                pid, start.ToString(CultureInfo.InvariantCulture));
+            return false;
+        });
+        return target ?? new("no-owned-window");
+    }
+
+    private static void VisitVisibleWindows(Handle job, Func<IntPtr, int, Handle, bool> visit)
+    {
         var ids = Members(job).ToHashSet();
         EnumWindows((window, _) =>
         {
@@ -195,10 +219,8 @@ internal static class NativeJob
             using var native = OpenProcess(QueryProcess, false, pid);
             if (native.IsInvalid || !IsProcessInJob(native, job, out bool belongs) || !belongs) return true;
             GetWindowThreadProcessId(window, out int current);
-            if (current == pid && PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) count++;
-            return true;
+            return current != pid || visit(window, pid, native);
         }, IntPtr.Zero);
-        return count;
     }
 
     private static void ThrowLast() => throw new Win32Exception(Marshal.GetLastPInvokeError());

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -143,6 +144,79 @@ internal static class Program
             Check(store.Catalog().Seats.Count(x => x.Alias.StartsWith('F')) == 100);
             Console.WriteLine($"100 seats: create {writeTime} ms, catalog read {sw.ElapsedMilliseconds} ms");
         });
+        Test("tray snapshot preserves privacy, unknown and stale quota across 100 seats", () =>
+        {
+            var fleet = new TrayFleetService(store, adapters);
+            var prior = fleet.Snapshot();
+            var account = Account("Fixture Display") with
+            {
+                Email = "tray-fixture@example.invalid", Subject = "fixture-subject",
+                Subscription = "Fixture Plus", Notes = "fixture-private-notes"
+            };
+            var seat = Seat("tray-masked", "codex-cli") with { AccountId = account.Id };
+            store.SaveSeat(seat, account);
+            var now = DateTimeOffset.UtcNow;
+            store.SaveQuota(new(Guid.NewGuid(), account.Id, "Fixture", "Expired", 98, now.AddMinutes(-2),
+                now.AddMinutes(-10), QuotaSource.Manual));
+            store.SaveQuota(new(Guid.NewGuid(), account.Id, "Fixture", "Unknown", null, null, now, QuotaSource.Manual));
+            var snapshot = fleet.Snapshot(includeResources: true);
+            var row = snapshot.Seats.Single(x => x.SeatId == seat.Id);
+            Check(snapshot.Seats.Count(x => x.Alias.StartsWith('F')) == 100);
+            Check(row.DisplayName == seat.Alias && row.State == TraySeatState.Standby);
+            Check(row.Quota.Any(x => x is { Window: "Expired", Stale: true, Remaining: 2 }));
+            Check(row.Quota.Any(x => x is { Window: "Unknown", Remaining: null, ResetAt: null }));
+            Check(snapshot.LowQuotaSeats == prior.LowQuotaSeats && snapshot.Resources is { ManagedWorkingSetBytes: 0, Complete: true });
+            fleet.UpdatePreferences(new(false, TrayCloseBehavior.Ask, null));
+            var reopened = new TrayFleetService(new RegistryStore(paths), new Adapters(paths)).Snapshot();
+            Check(reopened.Preferences is { PrivacyMode: false, CloseBehavior: TrayCloseBehavior.Ask, StartAtSignIn: false });
+            Check(reopened.Seats.Single(x => x.SeatId == seat.Id).DisplayName == "Fixture Display");
+            var json = JsonSerializer.Serialize(reopened);
+            Check(!json.Contains(account.Email!) && !json.Contains(account.Subject!) &&
+                  !json.Contains(account.Notes!) && !json.Contains(account.Id.ToString()));
+            store.SaveQuota(new(Guid.NewGuid(), account.Id, "Fixture", "Fresh", 85, now.AddHours(1), now, QuotaSource.Manual));
+            var fresh = fleet.Snapshot();
+            Check(fresh.KnownQuotaSeats == prior.KnownQuotaSeats + 1 && fresh.LowQuotaSeats == (prior.LowQuotaSeats ?? 0) + 1);
+            fleet.UpdatePreferences(new(true, null, null));
+        });
+        Test("tray wire rejects duplicate fields and unbounded frames", () =>
+        {
+            using var output = new MemoryStream();
+            var request = new TrayRequest(1, "snapshot", true, null, null);
+            TrayWire.WriteAsync(output, request, TrayWire.RequestLimit).GetAwaiter().GetResult();
+            using var input = new FragmentedStream(output.ToArray());
+            Check(TrayWire.ReadAsync<TrayRequest>(input, TrayWire.RequestLimit).GetAwaiter().GetResult() == request);
+            using var oversized = new MemoryStream(BitConverter.GetBytes(TrayWire.RequestLimit + 1));
+            InvalidFrame(() => TrayWire.ReadAsync<TrayRequest>(oversized, TrayWire.RequestLimit).GetAwaiter().GetResult());
+            using var duplicate = Frame("""{"version":1,"operation":"snapshot","operation":"refresh"}""");
+            InvalidFrame(() => TrayWire.ReadAsync<TrayRequest>(duplicate, TrayWire.RequestLimit).GetAwaiter().GetResult());
+            using var truncated = new MemoryStream(output.ToArray()[..^3]);
+            InvalidFrame(() => TrayWire.ReadAsync<TrayRequest>(truncated, TrayWire.RequestLimit).GetAwaiter().GetResult());
+            using var small = new MemoryStream();
+            InvalidFrame(() => TrayWire.WriteAsync(small, request, 10).GetAwaiter().GetResult());
+            Check(small.Length == 0);
+        });
+        Test("quota refresh shares account locks and concurrency budget", () =>
+        {
+            var account = Account("Quota gate fixture");
+            var seat = Seat("quota-gate", "codex-cli") with { AccountId = account.Id, Executable = paths.At("missing.exe") };
+            store.SaveSeat(seat, account);
+            paths.DirectoryAt("quota-locks");
+            var accountFile = paths.At("quota-locks", $"{account.Id:N}.lock");
+            using (var lease = File.Open(accountFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                var fleet = new TrayFleetService(new RegistryStore(paths), adapters);
+                Check(fleet.Snapshot().Seats.Single(x => x.SeatId == seat.Id).RefreshPending);
+                Check(new QuotaService(store, adapters).RefreshAsync(seat, account).GetAwaiter().GetResult() == "refresh-busy");
+            }
+            using var first = File.Open(paths.At("quota-locks", "slot-0.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            using var second = File.Open(paths.At("quota-locks", "slot-1.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            using var timeout = new CancellationTokenSource(200);
+            bool cancelled = false;
+            try { new QuotaService(store, adapters).RefreshAsync(seat, account, timeout.Token).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { cancelled = true; }
+            Check(cancelled);
+            Check(!new TrayFleetService(store, adapters).Snapshot().Seats.Single(x => x.SeatId == seat.Id).RefreshPending);
+        });
         Test("profile deletion keeps the registry and neighboring profile", () =>
         {
             var target = Seat("delete-fixture", "codex-cli");
@@ -240,6 +314,14 @@ internal static class Program
                 reopened.Recover();
                 Check(reopened.Launch(seat.Id).Id == session.Id);
                 Check(reopened.Resource(session) is { ProcessCount: 1 });
+                var fleet = new TrayFleetService(store, adapters);
+                var preview = fleet.PreviewHibernate().Sessions.Single(x => x.SeatId == seat.Id);
+                Check(preview is { Activity: "unknown", SupportsGracefulClose: true } && preview.SessionId == session.Id);
+                Check(fleet.Snapshot(includeResources: true).Resources is { MeasuredJobs: 1, ManagedWorkingSetBytes: > 0 });
+                var stale = fleet.HibernateAsync([new(seat.Id, Guid.NewGuid())]).GetAwaiter().GetResult();
+                Check(stale.Results.Single().Status == "session-changed" && reopened.Resource(session) is { ProcessCount: 1 });
+                Check(fleet.ActivationTarget(new(seat.Id, Guid.NewGuid())).Status == "session-changed");
+                Check(fleet.ActivationTarget(new(seat.Id, session.Id)).Status == "no-owned-window");
                 Check(reopened.StopAsync(seat.Id, false).GetAwaiter().GetResult().Status == "activity-unknown");
                 Check(reopened.StopAsync(seat.Id, true).GetAwaiter().GetResult().Status == "no-owned-window");
                 File.WriteAllText(gate, "done");
@@ -264,6 +346,35 @@ internal static class Program
             var file = Shortcuts.Create(paths, seat, Environment.ProcessPath!, icon);
             Check(File.Exists(file) && new FileInfo(file).Length > 100);
         });
+        if (args is [_, "--tray-bridge", var bridge])
+        {
+            Test("tray bridge validates frames and returns versioned snapshots over process pipes", () =>
+            {
+                var unusedRoot = paths.At("must-not-create");
+                Check(ProvokeBridge(bridge, unusedRoot, """{"version":8,"operation":"snapshot"}""").Error == "unsupported-version");
+                Check(ProvokeBridge(bridge, unusedRoot, """{"version":1,"operation":"hibernate","reviewed":[]}""").Error == "bad-request");
+                Check(ProvokeBridge(bridge, unusedRoot, """{"version":1,"operation":"snapshot","unexpected":true}""").Error == "bad-frame");
+                Check(!Directory.Exists(unusedRoot));
+                var times = new List<long>();
+                for (int i = 0; i < 8; i++)
+                {
+                    var timer = Stopwatch.StartNew();
+                    var result = ProvokeBridge(bridge, paths.Root, """{"version":1,"operation":"snapshot","includeResources":true}""");
+                    times.Add(timer.ElapsedMilliseconds);
+                    Check(result is { Version: 1, Ok: true, Result: JsonElement });
+                    var data = (JsonElement)result.Result!;
+                    Check(data.GetProperty("registeredSeats").GetInt32() >= 100);
+                    Check(data.GetProperty("resources").GetProperty("bridgeWorkingSetBytes").GetInt64() > 0);
+                    var json = data.GetRawText();
+                    Check(!json.Contains("@example.invalid") && !json.Contains("fixture-private-notes"));
+                }
+                Console.WriteLine("Bridge snapshot including process launch, 100+ seats (ms): " + string.Join(", ", times));
+                var setting = ProvokeBridge(bridge, paths.Root, """{"version":1,"operation":"setPreferences","preferences":{"closeBehavior":"tray"}}""");
+                Check(setting.Ok && ((JsonElement)setting.Result!).GetProperty("closeBehavior").GetString() == "tray");
+                var refresh = ProvokeBridge(bridge, paths.Root, """{"version":1,"operation":"refresh"}""");
+                Check(refresh.Ok && ((JsonElement)refresh.Result!).GetProperty("results").GetArrayLength() == 0);
+            });
+        }
         if (args is [_, "--system", var launcher])
         {
             Test("two native CLI launches write to different CODEX_HOME fixtures", () =>
@@ -308,8 +419,11 @@ internal static class Program
                     Check(SpinWait.SpinUntil(() => sessions.Resource(aSession)?.ProcessCount > 1 &&
                         sessions.Resource(bSession)?.ProcessCount > 1, 8000));
                     Check(sessions.StopAsync(a.Id, false).GetAwaiter().GetResult().Status == "activity-unknown");
+                    var fleet = new TrayFleetService(store, adapters);
+                    var target = new TrayReviewedSession(a.Id, aSession.Id);
+                    Check(SpinWait.SpinUntil(() => fleet.ActivationTarget(target).Status == "available", 8000));
                     var before = sessions.Resource(aSession);
-                    var result = StopWhenReady(a.Id);
+                    var result = StopWhenReady(a.Id, aSession.Id);
                     Console.WriteLine($"Browser executable: {aSession.Executable}");
                     Console.WriteLine($"Seat A: {result.Status}, {before?.ProcessCount} processes, {before?.WorkingSet} bytes before, {result.After?.WorkingSet} after");
                     Check(result.Status == "closed-gracefully" && result.After?.ProcessCount == 0);
@@ -319,20 +433,20 @@ internal static class Program
                 {
                     if (bSession is not null)
                     {
-                        var result = StopWhenReady(b.Id);
+                        var result = StopWhenReady(b.Id, bSession.Id);
                         Console.WriteLine($"Seat B cleanup: {result.Status}");
                         if (result.Status is not ("already-stopped" or "closed-gracefully")) StopFixture(store, bSession);
                     }
                     if (store.Active(a.Id) is { } stillActive) StopFixture(store, stillActive);
                 }
 
-                StopReport StopWhenReady(Guid seat)
+                StopReport StopWhenReady(Guid seat, Guid sessionId)
                 {
                     var timer = Stopwatch.StartNew();
                     StopReport result;
                     do
                     {
-                        result = sessions.StopAsync(seat, true).GetAwaiter().GetResult();
+                        result = sessions.StopReviewedAsync(seat, sessionId).GetAwaiter().GetResult();
                         if (result.Status != "no-owned-window") break;
                         Thread.Sleep(300);
                     } while (timer.Elapsed < TimeSpan.FromSeconds(15));
@@ -353,6 +467,55 @@ internal static class Program
 
     private static Account Account(string name) => new(Guid.NewGuid(), "openai", name, null, null, null,
         AccountState.Unverified, null, null);
+
+    private static TrayResponse ProvokeBridge(string exe, string root, string json)
+    {
+        var info = new ProcessStartInfo(Path.GetFullPath(exe))
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+            StandardInputEncoding = new UTF8Encoding(false)
+        };
+        info.ArgumentList.Add("--root");
+        info.ArgumentList.Add(root);
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("Bridge fixture failed to start.");
+        try
+        {
+            using var frame = Frame(json);
+            frame.CopyTo(process.StandardInput.BaseStream);
+            process.StandardInput.Close();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var response = TrayWire.ReadAsync<TrayResponse>(process.StandardOutput.BaseStream, TrayWire.ResponseLimit, timeout.Token)
+                .WaitAsync(timeout.Token).GetAwaiter().GetResult();
+            Check(process.WaitForExit(3000) && process.ExitCode == 0);
+            return response;
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(); process.WaitForExit(); }
+        }
+    }
+
+    private static MemoryStream Frame(string json)
+    {
+        var payload = Encoding.UTF8.GetBytes(json);
+        var bytes = new byte[payload.Length + 4];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)payload.Length);
+        payload.CopyTo(bytes, 4);
+        return new(bytes);
+    }
+
+    private static void InvalidFrame(Action work)
+    {
+        try { work(); }
+        catch (Exception e) when (e is JsonException or InvalidDataException or EndOfStreamException) { return; }
+        throw new InvalidOperationException("Expected a framed protocol error.");
+    }
+
+    private sealed class FragmentedStream(byte[] data) : MemoryStream(data)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default) =>
+            base.ReadAsync(buffer[..Math.Min(buffer.Length, 2)], token);
+    }
     private static Seat Seat(string alias, string adapter)
     {
         var now = DateTimeOffset.UtcNow;

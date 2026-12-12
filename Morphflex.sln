@@ -15,6 +15,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Morphflex.Launcher", "src\M
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Morphflex.Tests", "tests\Morphflex.Tests\Morphflex.Tests.csproj", "{E303C52C-DC38-4FD4-867B-922A1EC43A63}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Morphflex.TrayBridge", "src\Morphflex.TrayBridge\Morphflex.TrayBridge.csproj", "{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -85,6 +87,18 @@ Global
 		{E303C52C-DC38-4FD4-867B-922A1EC43A63}.Release|x64.Build.0 = Release|Any CPU
 		{E303C52C-DC38-4FD4-867B-922A1EC43A63}.Release|x86.ActiveCfg = Release|Any CPU
 		{E303C52C-DC38-4FD4-867B-922A1EC43A63}.Release|x86.Build.0 = Release|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Debug|x64.Build.0 = Debug|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Debug|x86.Build.0 = Debug|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Release|Any CPU.Build.0 = Release|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Release|x64.ActiveCfg = Release|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Release|x64.Build.0 = Release|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Release|x86.ActiveCfg = Release|Any CPU
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -95,5 +109,6 @@ Global
 		{A93DCB43-A5F5-4E64-8F98-C9352BD2BB16} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{382B2B34-4093-4480-BE3F-76D257087CEE} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{E303C52C-DC38-4FD4-867B-922A1EC43A63} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{0078574C-48F9-4CE9-B2A0-C20A96E66FDB} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal
