@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Windows;
@@ -14,6 +15,29 @@ public partial class MainWindow
 {
     private EditorForm Form(string title) => new(this, title);
 
+    private async Task EditNewAccount()
+    {
+        if (busy || !ready) return;
+        var form = Form("NewAccount");
+        form.Height = 420;
+        var provider = form.Pick("Provider", Platform.Adapters.Providers.Select(x => new Choice(x.Id, x.Name)).ToArray());
+        var name = form.Text("AccountName");
+        var email = form.Text("Email");
+        var subscription = form.Text("Subscription");
+        if (form.ShowDialog() != true) return;
+        await Work(() =>
+        {
+            var display = Rules.Text(name.Text.Trim(), 100);
+            var address = Blank(email.Text);
+            var plan = Blank(subscription.Text);
+            if (address is not null) Rules.Text(address, 128);
+            if (plan is not null) Rules.Text(plan, 64);
+            Store.CreateAccount(new(Guid.NewGuid(), SelectedKey(provider), display, address, plan,
+                null, AccountState.Unverified, null, null));
+            return Task.FromResult(L("AccountSaved"));
+        });
+    }
+
     private async Task EditSeat(SeatCard? editing)
     {
         if (busy || !ready) return;
@@ -29,8 +53,8 @@ public partial class MainWindow
         var accountName = form.Text("AccountName", editing?.Account?.DisplayName ?? "");
         var accountEmail = form.Text("Email", editing?.Account?.Email ?? "");
         var sub = form.Text("Subscription", editing?.Account?.Subscription ?? "");
-        var working = form.Text("WorkingDirectory", item?.WorkingDirectory);
-        var executable = form.Text("Executable", item?.Executable);
+        var working = form.Browse("WorkingDirectory", item?.WorkingDirectory, folder: true);
+        var executable = form.Browse("Executable", item?.Executable, folder: false);
         var url = form.Text("ServiceUrl", item?.Url);
         var badge = form.Text("Badge", item?.Badge);
         var badgeColor = form.Text("BadgeColor", item?.BadgeColor ?? "#FF9A49");
@@ -63,6 +87,12 @@ public partial class MainWindow
                 accountName.Text = linked.DisplayName;
                 accountEmail.Text = linked.Email ?? "";
                 sub.Text = linked.Subscription ?? "";
+            }
+            else
+            {
+                accountName.Clear();
+                accountEmail.Clear();
+                sub.Clear();
             }
             bool manual = key == "new";
             accountName.IsEnabled = key != "none" && (manual || linked is not null);
@@ -125,7 +155,12 @@ public partial class MainWindow
         {
             var summary = await Task.Run(() => active.Select(x => (Session: x, Sample: Sessions.Resource(x))).ToArray(), WorkToken);
             var total = summary.Where(x => x.Sample is not null).Select(x => x.Sample!).ToArray();
-            var title = $"{L("Resources")} · {total.Sum(x => x.ProcessCount)} {L("Processes")} · {MiB(total.Sum(x => x.WorkingSet))} MiB WS · {MiB(total.Sum(x => x.PrivateBytes))} MiB private";
+            using var dashboard = Process.GetCurrentProcess();
+            var manager = $"MORPHFLEX · {MiB(dashboard.WorkingSet64)} MiB WS · {MiB(dashboard.PrivateMemorySize64)} MiB private";
+            var fleet = active.Length > 0 && total.Length == 0 ? L("Unavailable") :
+                $"{total.Sum(x => x.ProcessCount)} {L("Processes")} · {MiB(total.Sum(x => x.WorkingSet))} MiB WS · {MiB(total.Sum(x => x.PrivateBytes))} MiB private";
+            var title = manager + "\n" + L("ManagedFleet") + " · " + fleet +
+                (total.Length < active.Length || total.Any(x => !x.Complete) ? " · " + L("Partial") : "");
             MessageBox.Show(this, title + "\n\n" + string.Join("\n", summary.Select(x =>
             {
                 var p = x.Sample;
@@ -134,17 +169,17 @@ public partial class MainWindow
                     $"{MiB(p.PrivateBytes)} MiB private · {p.Cpu.TotalSeconds:0.0}s CPU" + (p.Complete ? "" : $" · {L("Partial")}");
             })), L("Resources"), MessageBoxButton.OK, MessageBoxImage.Information);
             return title;
-        }, reload: false)).IsEnabled = active.Length > 0;
+        }, reload: false));
         var close = Add(actions, "CloseSessions", async () =>
         {
             if (list.SelectedItem is not Choice selected) return;
             var item = active.FirstOrDefault(x => x.Id.ToString() == selected.Key);
-            if (item is not null) await StopSessions([(item.SeatId, names.GetValueOrDefault(item.SeatId, item.Adapter))], false);
+            if (item is not null) await StopSessions([(item, names.GetValueOrDefault(item.SeatId, item.Adapter))], false);
         });
         close.IsEnabled = false;
         list.SelectionChanged += (_, _) => close.IsEnabled = list.SelectedItem is Choice x && active.Any(s => s.Id.ToString() == x.Key);
         Add(actions, "Hibernate", async () => await StopSessions(active.Select(x =>
-            (x.SeatId, names.GetValueOrDefault(x.SeatId, x.Adapter))).ToArray(), true)).IsEnabled = active.Length > 0;
+            (x, names.GetValueOrDefault(x.SeatId, x.Adapter))).ToArray(), true)).IsEnabled = active.Length > 0;
         dock.Children.Add(rows.Length == 0 ? Note("NoSession") : list);
         return dock;
     }
@@ -176,7 +211,7 @@ public partial class MainWindow
         });
         var text = L("SecurityText") + "\n\n" + Store.Paths.Root + "\n\n" + string.Join("\n", catalog.Seats.Select(seat =>
         {
-            var flags = Adapters.List().FirstOrDefault(x => x.Id == seat.Adapter)?.Capabilities;
+            var flags = adapterMap.GetValueOrDefault(seat.Adapter)?.Capabilities;
             return $"{seat.Alias} · {L(flags?.HasFlag(Capability.SeparateProfile) == true ? "ProfileConfigured" : "ProfileUnavailable")}";
         }));
         dock.Children.Add(Scrollable(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }));
@@ -230,10 +265,41 @@ public partial class MainWindow
             });
         });
         Add(buttons, "OpenRuntime", () => FolderTask(Store.Paths.Root));
+        Add(buttons, "ChangeRuntime", ChooseRuntimeAsync);
         root.Children.Add(buttons);
         root.Children.Add(new TextBlock { Text = Store.Paths.Root + "\n" + L("RuntimeHelp"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
         dock.Children.Add(root);
         return dock;
+    }
+
+    private async void ChangeRuntime_Click(object sender, RoutedEventArgs e) => await ChooseRuntimeAsync();
+
+    private async Task ChooseRuntimeAsync()
+    {
+        if (busy) return;
+        var form = Form("ChangeRuntime");
+        form.Height = 300;
+        var field = form.Browse("RuntimeFolder", store?.Paths.Root, folder: true);
+        if (form.ShowDialog() != true) return;
+        try
+        {
+            var requested = field.Text.Trim();
+            if (requested.Length == 0) throw new InputException(L("RuntimeFolderRequired"));
+            var folder = await Task.Run(() => new RuntimePaths(requested).Root, lifetime.Token);
+            DashboardRuntime.Save(folder);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(store?.Paths.Root, folder))
+            {
+                var executable = Environment.ProcessPath ?? throw new InputException(L("OperationError"));
+                var start = new ProcessStartInfo(executable) { UseShellExecute = false };
+                start.ArgumentList.Add("--root");
+                start.ArgumentList.Add(folder);
+                using var next = Process.Start(start) ?? throw new InputException(L("OperationError"));
+                Close();
+                return;
+            }
+            ShowStatus(L("Saved"));
+        }
+        catch (Exception ex) { ShowError(ex); }
     }
 
     private UIElement PluginsPage()
@@ -372,9 +438,14 @@ public partial class MainWindow
             }
             var preview = Assets.Preview(asset, seat);
             if (preview.Conflict) { ShowStatus(L("DeployConflict") + " " + preview.Path, true); return; }
-            var message = $"{seat.Alias} · {asset.Name} · v{asset.Version}\n\n{preview.Path}\nSHA-256  {preview.Sha256}\n\n{L("DeployConfirm")}";
+            var network = preview.ConnectedService is { } endpoint ? $"\n\n{endpoint}\n{L("McpConnectionConfirm")}" : "";
+            var message = $"{seat.Alias} · {asset.Name} · v{asset.Version}\n\n{preview.Path}\nSHA-256  {preview.Sha256}\n\n{L("DeployConfirm")}{network}";
             if (!Confirm("Deploy", message)) return;
-            await Work(() => { Assets.Deploy(preview); return Task.FromResult(L("Saved")); }, reload: false);
+            await Work(() =>
+            {
+                Assets.Deploy(preview, authorizeConnection: preview.ConnectedService is not null);
+                return Task.FromResult(L("Saved"));
+            }, reload: false);
         }
         catch (Exception ex) { ShowError(ex); }
     }

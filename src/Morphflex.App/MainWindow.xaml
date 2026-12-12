@@ -141,6 +141,7 @@
      </WrapPanel>
      <WrapPanel Margin="0,0,0,7">
       <Button x:Name="NewSeatButton" Content="{DynamicResource NewSeat}" Background="{StaticResource Accent}" Foreground="#15100C" Click="NewSeat_Click" />
+      <Button Content="{DynamicResource NewAccount}" Click="NewAccount_Click" />
       <Button Content="{DynamicResource SelectVisible}" Click="SelectVisible_Click" />
       <Button Content="{DynamicResource Compact}" Click="Compact_Click" />
       <Button Content="{DynamicResource Reload}" Click="Reload_Click" />
@@ -168,6 +169,8 @@
      <WrapPanel x:Name="SeatActions">
       <TextBlock x:Name="SelectedCount" VerticalAlignment="Center" Margin="0,0,10,5" Foreground="{StaticResource Secondary}" />
       <Button x:Name="LaunchSelected" Content="{DynamicResource Launch}" Click="LaunchSelected_Click" />
+      <Button x:Name="ActivateSelected" Content="{DynamicResource ActivateWindow}" Click="ActivateSelected_Click" />
+      <Button x:Name="CodexSignIn" Content="{DynamicResource CodexSignIn}" Click="CodexSignIn_Click" />
       <Button x:Name="RefreshQuota" Content="{DynamicResource RefreshQuota}" Click="RefreshQuota_Click" />
       <Button x:Name="ManualQuota" Content="{DynamicResource ManualQuota}" Click="ManualQuota_Click" />
       <Button x:Name="QuotaDetails" Content="{DynamicResource QuotaDetails}" Click="QuotaDetails_Click" />
@@ -180,6 +183,8 @@
    </Grid>
    <ContentControl x:Name="SecondaryPage" Grid.Row="1" Visibility="Collapsed" />
    <DockPanel Grid.Row="2" Margin="0,7,0,0">
+    <Button x:Name="RecoverRuntime" DockPanel.Dock="Right" Content="{DynamicResource ChangeRuntime}"
+     Click="ChangeRuntime_Click" Visibility="Collapsed" />
     <Button x:Name="CancelWork" DockPanel.Dock="Right" Content="{DynamicResource Cancel}" Click="CancelWork_Click" Visibility="Collapsed" />
     <TextBlock x:Name="Status" Foreground="{StaticResource Secondary}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
    </DockPanel>

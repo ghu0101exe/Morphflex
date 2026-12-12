@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)][string]$Runtime)
+param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)][string]$Runtime,[switch]$DailyUse)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -45,6 +45,10 @@ function Find-Id($Base, [string]$Id) {
     $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
     return $Base.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
 }
+function Set-Field($Base, [string]$Id, [string]$Value) {
+    $field = Wait-Ui { Find-Id $Base $Id }
+    $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+}
 
 try {
     Wait-Ui { Test-Path -LiteralPath $marker } | Out-Null
@@ -71,6 +75,37 @@ try {
     Click-Ui (Wait-Ui { Find-Name $window $messages.Save })
     Wait-Ui { Find-Name $window 'Export metadata' } | Out-Null
     "PASS switched to English at runtime"
+    if ($DailyUse) {
+        Select-Ui (Wait-Ui { Find-Selectable $window ([Windows.Automation.AutomationElement]::AutomationIdProperty) 'Accounts' })
+        Click-Ui (Wait-Ui { Find-Name $window 'New account' })
+        Set-Field $window 'AccountName' 'Daily fixture account'
+        Set-Field $window 'Subscription' 'Fixture plan'
+        Click-Ui (Wait-Ui { Find-Name $window 'Save' })
+        Wait-Ui { Find-Name $window 'Local account saved. Link it when creating a seat.' } | Out-Null
+        "PASS created a local account from the dashboard"
+
+        Click-Ui (Wait-Ui { Find-Name $window 'New seat' })
+        Set-Field $window 'Alias' 'DAILY1'
+        Set-Field $window 'DisplayName' 'Daily fixture seat'
+        $picker = Wait-Ui { Find-Id $window 'AccountLink' }
+        $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Select-Ui (Wait-Ui { Find-Selectable $window ([Windows.Automation.AutomationElement]::NameProperty) 'Daily fixture account' })
+        Click-Ui (Wait-Ui { Find-Name $window 'Save' })
+        $row = Wait-Ui { Find-Name $window 'Select DAILY1' }
+        $row.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+        "PASS created a browser seat linked to the local account"
+        Click-Ui (Wait-Ui { Find-Name $window 'Manual quota' })
+        Set-Field $window 'Product' 'Daily fixture product'
+        Set-Field $window 'Window' 'Fixture window'
+        Set-Field $window 'UsedPercent' '45'
+        Click-Ui (Wait-Ui { Find-Name $window 'Save' })
+        Click-Ui (Wait-Ui { Find-Name $window 'Quota details' })
+        Wait-Ui {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -like '*Daily fixture product*45%*55%*' } | Select-Object -First 1
+        } | Out-Null
+        "PASS manual quota displayed used and remaining percentages"
+    }
 } finally {
     if (-not $proc.HasExited) {
         $proc.CloseMainWindow() | Out-Null

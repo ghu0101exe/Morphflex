@@ -4,7 +4,8 @@ param(
     [ValidateRange(1,15)][int]$Runs = 6,
     [ValidateRange(1,20)][int]$IdleSeconds = 5,
     [ValidateRange(1,25)][int]$SettleSeconds = 5,
-    [switch]$Probe
+    [switch]$Probe,
+    [switch]$DisableTiering
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,6 +54,7 @@ try {
         $sp.FileName = $exe
         $sp.WorkingDirectory = Split-Path -Parent $exe
         $sp.UseShellExecute = $false
+        if ($DisableTiering) { $sp.Environment['DOTNET_TieredCompilation'] = '0' }
         if ($Probe) { $sp.Arguments = '"' + $ready + '"' }
         $proc = [Diagnostics.Process]::Start($sp)
         try {
@@ -62,6 +64,9 @@ try {
                 Start-Sleep -Milliseconds 15
             }
             $startup = $clock.ElapsedMilliseconds
+            $phases = $null
+            $signal = Get-Content -Raw -LiteralPath $ready -ErrorAction SilentlyContinue
+            if ($signal -and $signal.StartsWith('{')) { $phases = $signal | ConvertFrom-Json }
             Start-Sleep -Seconds $SettleSeconds
             $proc.Refresh()
             $cpu = $proc.TotalProcessorTime.TotalMilliseconds
@@ -85,6 +90,9 @@ try {
             [pscustomobject]@{
                 run = $run
                 startupMs = $startup
+                appDataLoadedMs = $phases.loadedMs
+                appInteractiveMs = $phases.interactiveMs
+                disableTiering = [bool]$DisableTiering
                 workingSetBytes = $proc.WorkingSet64
                 privateWorkingSetBytes = if ($private -ge 0) { $private } else { $null }
                 privateBytes = $proc.PrivateMemorySize64

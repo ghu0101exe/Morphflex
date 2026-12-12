@@ -31,6 +31,9 @@ public sealed record QuotaBucket(Guid Id, Guid AccountId, string Product, string
 {
     public decimal? Remaining => Used is { } value ? 100m - value : null;
     public bool IsStale(DateTimeOffset now) => now - Observed >= TimeSpan.FromHours(1) || Reset <= now;
+    public bool IsStale(DateTimeOffset now, SeatAuthentication? check) => IsStale(now) ||
+        (Source == QuotaSource.Official && check is not null &&
+            (check.State != AccountState.Authenticated || check.Observed > Observed));
     public TimeSpan? UntilReset(DateTimeOffset now) => Reset is { } reset ? TimeSpan.FromTicks(Math.Max(0, (reset - now).Ticks)) : null;
 }
 

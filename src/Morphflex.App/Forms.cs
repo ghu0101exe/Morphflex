@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Microsoft.Win32;
 
 namespace Morphflex.App;
 
@@ -38,6 +39,7 @@ internal sealed class EditorForm : Window
 
     public T Field<T>(string label, T control) where T : FrameworkElement
     {
+        System.Windows.Automation.AutomationProperties.SetAutomationId(control, label);
         var caption = new Label { Content = L(label), Target = control, Foreground = Foreground, Padding = new Thickness(0, 6, 0, 3) };
         fields.Children.Add(caption);
         control.Margin = new Thickness(0, 0, 0, 3);
@@ -58,4 +60,30 @@ internal sealed class EditorForm : Window
     {
         ItemsSource = (System.Collections.IEnumerable)options, SelectedIndex = selected
     });
+
+    public TextBox Browse(string label, string? value, bool folder)
+    {
+        var row = new DockPanel { LastChildFill = true };
+        var button = new Button { Content = L("Browse"), Margin = new Thickness(6, 0, 0, 0) };
+        DockPanel.SetDock(button, Dock.Right);
+        row.Children.Add(button);
+        var field = new TextBox { Text = value ?? "", MinHeight = 30 };
+        System.Windows.Automation.AutomationProperties.SetName(field, L(label));
+        row.Children.Add(field);
+        button.Click += (_, _) =>
+        {
+            if (folder)
+            {
+                var dialog = new OpenFolderDialog { Title = L(label) };
+                if (dialog.ShowDialog(this) == true) field.Text = dialog.FolderName;
+            }
+            else
+            {
+                var dialog = new OpenFileDialog { Title = L(label), Filter = "Windows applications (*.exe)|*.exe", CheckFileExists = true };
+                if (dialog.ShowDialog(this) == true) field.Text = dialog.FileName;
+            }
+        };
+        Field(label, row);
+        return field;
+    }
 }

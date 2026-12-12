@@ -1,5 +1,7 @@
 # Test report
 
+The latest Developer A verification is recorded in the [alpha.2 acceptance report](ACCEPTANCE_REPORT.md#v020-alpha2-developer-a-evaluation). The results below describe the original 0.1.0 release.
+
 Release builds use the x64 .NET 10 SDK. The solution compiles with warnings treated as errors. The automated suite exercises domain and quota models, path validation, registry migration and persistence, concurrency, profile lifecycle, launch arguments, audit redaction, asset versioning and rollback, and Shell Link creation.
 
 The final portable ZIP passed verification of the archive hash and all 14 payload hashes. The Windows suite passed 17 of 17 checks with no failures or skips. This includes two native CLI fixture processes with separate CODEX_HOME paths and working directories, and two live Brave app profiles with separate data directories. A Shell Link started the first browser without the dashboard. Its job was still queryable after the launcher exited. One Brave job closed gracefully while the second kept running.

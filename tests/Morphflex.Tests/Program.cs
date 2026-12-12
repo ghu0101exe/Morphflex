@@ -21,10 +21,28 @@ internal static class Program
         if (args is ["-c", "cli_auth_credentials_store=\"file\""] &&
             Environment.GetEnvironmentVariable("CODEX_HOME") is { } cliHome)
         {
+            var auth = Path.Combine(cliHome, "fixture-auth.txt");
+            var state = Directory.GetCurrentDirectory();
+            if (File.Exists(auth)) state += "|" + File.ReadAllText(auth);
             RuntimePaths.Atomic(Path.Combine(cliHome, "fixture-state.txt"),
-                Encoding.UTF8.GetBytes(Directory.GetCurrentDirectory()), overwrite: false);
+                Encoding.UTF8.GetBytes(state), overwrite: false);
+            if (File.Exists(auth))
+            {
+                var clock = Stopwatch.StartNew();
+                while (!File.Exists(Path.Combine(cliHome, "fixture-exit")) && clock.Elapsed < TimeSpan.FromSeconds(75))
+                    Thread.Sleep(50);
+            }
             return 0;
         }
+        if (args is ["-c", "cli_auth_credentials_store=\"file\"", "login", "--device-auth"] &&
+            Environment.GetEnvironmentVariable("CODEX_HOME") is { } loginHome)
+        {
+            RuntimePaths.Atomic(Path.Combine(loginHome, "fixture-login.txt"), "device-code fixture"u8, overwrite: false);
+            return 0;
+        }
+        if (args is ["-c", "cli_auth_credentials_store=\"file\"", "app-server"] &&
+            Environment.GetEnvironmentVariable("CODEX_HOME") is { } quotaHome)
+            return RunQuotaFixture(quotaHome);
         if (args is ["--seed-ui", var uiRoot])
         {
             var uiStore = new RegistryStore(new RuntimePaths(uiRoot));
@@ -80,6 +98,20 @@ internal static class Program
             Check(!Rules.SameIdentity(first, first with { Subject = "separate-id" }));
             Check(!Rules.SameIdentity(first with { Subject = null }, first with { Subject = null, State = AccountState.Unverified }));
             Check(Rules.SameIdentity(first with { Subject = null }, first with { Subject = null, Email = "FIXTURE@example.invalid" }));
+        });
+        Test("standalone account links to a seat and removal preserves profile files", () =>
+        {
+            var account = Account("Standalone fixture") with { Subscription = "Business" };
+            store.CreateAccount(account);
+            Throws(() => store.CreateAccount(account));
+            var seat = Seat("Account-Link", "codex-cli") with { AccountId = account.Id };
+            store.SaveSeat(seat);
+            var home = paths.SeatDirectory(seat.Id, "home");
+            var marker = Path.Combine(home, "fixture-state.txt");
+            File.WriteAllText(marker, "isolated state");
+            store.RemoveSeat(seat.Id);
+            Check(store.Seat(seat.Id) is null && File.ReadAllText(marker) == "isolated state");
+            Check(store.Catalog().Accounts.Single(x => x.Id == account.Id).Subscription == "Business");
         });
         Test("quota semantics and app-server parsing", () =>
         {
@@ -284,6 +316,31 @@ internal static class Program
                 """{"mcpServers":{"fixture":{"env":{"TEST_TOKEN":"${TEST_TOKEN}"}}}}""", [], []);
             Check(safe.Version == 1);
         });
+        Test("Codex HTTPS MCP deployment needs consent and rolls back verified configuration", () =>
+        {
+            var seat = Seat("Mcp-Approve", "codex-cli");
+            store.SaveSeat(seat);
+            var config = Path.Combine(paths.SeatDirectory(seat.Id, "home"), "config.toml");
+            const string original = "model = 'fixture'\r\n# a comment to preserve\r\n";
+            File.WriteAllText(config, original);
+            var asset = assets.Save(Guid.NewGuid(), "HTTPS fixture", AssetKind.Mcp, 0,
+                """{"mcpServers":{"approved-fixture":{"type":"http","url":"https://fixture.example.invalid/mcp"}}}""", [], []);
+            var preview = assets.Preview(asset, seat);
+            Check(!preview.Conflict && preview.ConnectedService == "https://fixture.example.invalid/mcp");
+            Throws(() => assets.Deploy(preview));
+            Check(File.ReadAllText(config) == original);
+            assets.Deploy(preview, authorizeConnection: true);
+            var applied = File.ReadAllText(config);
+            Check(applied.StartsWith(original, StringComparison.Ordinal) && applied.Contains("default_tools_approval_mode = 'prompt'"));
+            assets.Deploy(assets.Preview(asset, seat), authorizeConnection: true);
+            assets.Rollback(seat.Id, asset.Id);
+            Check(File.ReadAllText(config) == original);
+            var command = assets.Save(Guid.NewGuid(), "Command fixture", AssetKind.Mcp, 0,
+                """{"mcpServers":{"export-only":{"command":"fixture-command"}}}""", [], []);
+            Throws(() => assets.Preview(command, seat));
+            File.AppendAllText(config, "[mcp_servers.unmanaged]\nurl = 'https://existing.example.invalid/mcp'\n");
+            Check(assets.Preview(asset, seat).Conflict);
+        });
         Test("redacted event codes", () =>
         {
             store.Audit("fixture-approved");
@@ -291,6 +348,13 @@ internal static class Program
             try { store.Audit("Bearer fixture-dummy-secret"); }
             catch (ArgumentOutOfRangeException) { blocked = true; }
             Check(blocked && !File.ReadAllText(paths.At("logs", "events.log")).Contains("fixture-dummy-secret"));
+        });
+        Test("explicit authorization failures are distinguished from quota errors", () =>
+        {
+            using var unauthorized = JsonDocument.Parse("""{"code":-32603,"data":{"status":401}}""");
+            using var offline = JsonDocument.Parse("""{"code":-32603,"message":"fixture offline"}""");
+            Check(QuotaService.RequiresReauthentication(unauthorized.RootElement));
+            Check(!QuotaService.RequiresReauthentication(offline.RootElement));
         });
         Test("owned-process lifecycle, detached store and no force-stop", () =>
         {
@@ -377,25 +441,145 @@ internal static class Program
         }
         if (args is [_, "--system", var launcher])
         {
-            Test("two native CLI launches write to different CODEX_HOME fixtures", () =>
+            Test("explicit Codex refresh stores real fixture buckets and preserves stale observations", () =>
+            {
+                var binary = paths.DirectoryAt("quota-bin");
+                foreach (var item in Directory.EnumerateFiles(AppContext.BaseDirectory))
+                    File.Copy(item, Path.Combine(binary, Path.GetFileName(item)));
+                var executable = Path.Combine(binary, "codex.exe");
+                File.Copy(Environment.ProcessPath!, executable);
+                var account = Account("Quota wire fixture") with { Subscription = "Business fixture" };
+                var seat = Seat("quota-wire", "codex-cli") with { Executable = executable, AccountId = account.Id };
+                store.SaveSeat(seat, account);
+                var modeFile = Path.Combine(paths.SeatDirectory(seat.Id, "home"), "quota-mode.txt");
+                var service = new QuotaService(store, adapters);
+
+                Check(Refresh("normal") == "quota-refreshed");
+                var snapshot = store.Catalog();
+                var identity = snapshot.Accounts.Single(x => x.Id == account.Id);
+                Check(identity is { Email: "quota-wire@example.invalid", Subscription: "business", State: AccountState.Authenticated });
+                var bucket = snapshot.Quotas.Single(x => x.AccountId == account.Id);
+                Check(bucket is { Remaining: 63, Window: "75 min", Reset: not null });
+                Check(!bucket.IsStale(DateTimeOffset.UtcNow, store.Seat(seat.Id)?.Authentication));
+
+                Check(Refresh("empty") == "quota-unavailable");
+                Check(store.Seat(seat.Id)?.Authentication?.State == AccountState.Authenticated);
+                Check(bucket.IsStale(DateTimeOffset.UtcNow, store.Seat(seat.Id)?.Authentication));
+                Check(Refresh("expired") == "reauthentication-required");
+                Check(store.Seat(seat.Id)?.Authentication?.State == AccountState.ReauthenticationRequired);
+                Check(Refresh("signed-out") == "provider-signed-out");
+                Check(store.Seat(seat.Id)?.Authentication?.State == AccountState.SignedOut);
+                Check(store.Catalog().Quotas.Single(x => x.AccountId == account.Id) == bucket);
+
+                string Refresh(string mode)
+                {
+                    File.WriteAllText(modeFile, mode);
+                    var linked = store.Catalog().Accounts.Single(x => x.Id == account.Id);
+                    return service.RefreshAsync(store.Seat(seat.Id)!, linked).GetAwaiter().GetResult();
+                }
+            });
+            Test("two Codex fixture seats keep separate auth state and projects across dashboard restart", () =>
             {
                 var binary = paths.DirectoryAt("cli-bin");
                 foreach (var item in Directory.EnumerateFiles(AppContext.BaseDirectory))
                     File.Copy(item, Path.Combine(binary, Path.GetFileName(item)));
                 var executable = Path.Combine(binary, "codex.exe");
                 File.Copy(Environment.ProcessPath!, executable);
-                var one = Seat("cli-live-a", "codex-cli") with { Executable = executable };
-                var two = Seat("cli-live-b", "codex-cli") with { Executable = executable };
+                var one = Seat("cli-live-a", "codex-cli") with
+                {
+                    Executable = executable, WorkingDirectory = paths.DirectoryAt("project-a")
+                };
+                var two = Seat("cli-live-b", "codex-cli") with
+                {
+                    Executable = executable, WorkingDirectory = paths.DirectoryAt("project-b")
+                };
                 store.SaveSeat(one);
                 store.SaveSeat(two);
-                var first = sessions.Launch(one.Id);
-                var second = sessions.Launch(two.Id);
-                Check(first.RootPid != second.RootPid && first.ProjectPath != second.ProjectPath);
-                var a = paths.At("seats", one.Id.ToString("N"), "home", "fixture-state.txt");
-                var b = paths.At("seats", two.Id.ToString("N"), "home", "fixture-state.txt");
-                Check(SpinWait.SpinUntil(() => File.Exists(a) && File.Exists(b), 10000));
-                Check(File.ReadAllText(a) == first.ProjectPath && File.ReadAllText(b) == second.ProjectPath);
-                sessions.Recover();
+                var home1 = paths.SeatDirectory(one.Id, "home");
+                var home2 = paths.SeatDirectory(two.Id, "home");
+                var control = Path.Combine(paths.DirectoryAt("personal-cli-fixture"), "fixture-auth.txt");
+                File.WriteAllText(control, "personal fixture unchanged");
+                File.WriteAllText(Path.Combine(home1, "fixture-auth.txt"), "fixture-a");
+                File.WriteAllText(Path.Combine(home2, "fixture-auth.txt"), "fixture-b");
+                var signIn = sessions.SignInCodex(one.Id, deviceCode: true);
+                Check(SpinWait.SpinUntil(() => File.Exists(Path.Combine(home1, "fixture-login.txt")), 10000));
+                Check(SpinWait.SpinUntil(() =>
+                {
+                    sessions.Recover();
+                    return store.Active(one.Id) is null;
+                }, 5000));
+                Check(signIn.ProjectPath == home1 && !File.Exists(Path.Combine(home2, "fixture-login.txt")));
+                try
+                {
+                    var first = LaunchFromPackage(one.Id);
+                    var second = LaunchFromPackage(two.Id);
+                    Check(first.RootPid != second.RootPid && first.ProjectPath != second.ProjectPath);
+                    var state1 = Path.Combine(home1, "fixture-state.txt");
+                    var state2 = Path.Combine(home2, "fixture-state.txt");
+                    Check(SpinWait.SpinUntil(() => File.Exists(state1) && File.Exists(state2), 10000));
+                    Check(File.ReadAllText(state1) == first.ProjectPath + "|fixture-a");
+                    Check(File.ReadAllText(state2) == second.ProjectPath + "|fixture-b");
+                    var dashboard = Path.Combine(Path.GetDirectoryName(launcher)!, "Morphflex.exe");
+                    DashboardRoundTrip(dashboard, "daily-restart-one");
+                    Check(sessions.Resource(first)?.ProcessCount > 0 && sessions.Resource(second)?.ProcessCount > 0);
+                    Check(RootIsLive(first) && RootIsLive(second));
+                    DashboardRoundTrip(dashboard, "daily-restart-two");
+                    Check(store.Active(one.Id)?.Id == first.Id && store.Active(two.Id)?.Id == second.Id);
+                    Check(sessions.StopReviewedAsync(one.Id, first.Id).GetAwaiter().GetResult().Status == "close-in-provider");
+                    File.WriteAllText(Path.Combine(home1, "fixture-exit"), "done");
+                    Check(SpinWait.SpinUntil(() =>
+                    {
+                        sessions.Recover();
+                        return store.Active(one.Id) is null;
+                    }, 5000));
+                    Check(sessions.Resource(second)?.ProcessCount > 0 && RootIsLive(second) &&
+                        File.ReadAllText(control) == "personal fixture unchanged");
+                }
+                finally
+                {
+                    File.WriteAllText(Path.Combine(home1, "fixture-exit"), "done");
+                    File.WriteAllText(Path.Combine(home2, "fixture-exit"), "done");
+                    SpinWait.SpinUntil(() =>
+                    {
+                        sessions.Recover();
+                        return store.Active(one.Id) is null && store.Active(two.Id) is null;
+                    }, 5000);
+                }
+
+                Session LaunchFromPackage(Guid seatId)
+                {
+                    var info = new ProcessStartInfo(launcher) { UseShellExecute = false };
+                    foreach (var argument in new[] { "launch", "--seat", seatId.ToString("D"), "--root", paths.Root })
+                        info.ArgumentList.Add(argument);
+                    using var process = Process.Start(info)!;
+                    Check(process.WaitForExit(10000) && process.ExitCode == 0);
+                    return store.Active(seatId) ?? throw new InvalidOperationException("Missing launched session.");
+                }
+
+                static bool RootIsLive(Session session)
+                {
+                    using var process = Process.GetProcessById(session.RootPid!.Value);
+                    return !process.HasExited && process.StartTime.ToFileTimeUtc() == session.CreationFileTime;
+                }
+
+                void DashboardRoundTrip(string dashboard, string marker)
+                {
+                    var start = new ProcessStartInfo(dashboard) { UseShellExecute = false };
+                    start.ArgumentList.Add("--root");
+                    start.ArgumentList.Add(paths.Root);
+                    start.Environment["MORPHFLEX_BENCHMARK_MARKER"] = marker;
+                    using var process = Process.Start(start)!;
+                    try
+                    {
+                        Check(SpinWait.SpinUntil(() => File.Exists(paths.At("benchmark", marker)) || process.HasExited, 10000));
+                        Check(!process.HasExited);
+                        Check(process.CloseMainWindow() && process.WaitForExit(5000));
+                    }
+                    finally
+                    {
+                        if (!process.HasExited) { process.Kill(); process.WaitForExit(); }
+                    }
+                }
             });
             Test("two independent live Chromium profiles, shortcut and graceful ownership", () =>
             {
@@ -428,6 +612,36 @@ internal static class Program
                     Console.WriteLine($"Seat A: {result.Status}, {before?.ProcessCount} processes, {before?.WorkingSet} bytes before, {result.After?.WorkingSet} after");
                     Check(result.Status == "closed-gracefully" && result.After?.ProcessCount == 0);
                     Check(sessions.Resource(bSession)?.ProcessCount > 0);
+
+                    var unmanagedDir = paths.DirectoryAt("unmanaged-process");
+                    var unmanagedSeat = Seat("unmanaged-guard", "custom-desktop");
+                    store.SaveSeat(unmanagedSeat);
+                    var controlInfo = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+                    foreach (var argument in new[] { "--hold", unmanagedDir, "unmanaged" }) controlInfo.ArgumentList.Add(argument);
+                    using var control = Process.Start(controlInfo)!;
+                    try
+                    {
+                        Check(SpinWait.SpinUntil(() => File.Exists(Path.Combine(unmanagedDir, "received.txt")), 5000));
+                        var unowned = new Session(Guid.NewGuid(), unmanagedSeat.Id, unmanagedSeat.Adapter, unmanagedDir,
+                            SessionState.Unknown, "", Environment.ProcessPath!, control.Id,
+                            control.StartTime.ToFileTimeUtc(), DateTimeOffset.UtcNow);
+                        unowned = unowned with { JobName = paths.JobName(unowned.Id) };
+                        store.SaveSession(unowned);
+                        var targetB = new TrayReviewedSession(b.Id, bSession.Id);
+                        Check(SpinWait.SpinUntil(() => fleet.ActivationTarget(targetB).Status == "available", 8000));
+                        var beforeFleet = sessions.Resource(bSession);
+                        var hibernated = fleet.HibernateAsync([targetB, new(unmanagedSeat.Id, unowned.Id)]).GetAwaiter().GetResult();
+                        Check(hibernated.Results[0].Status == "closed-gracefully" && store.Active(b.Id) is null);
+                        Check(hibernated.Results[1].Status == "ownership-unavailable" && !control.HasExited);
+                        Check(sessions.Resource(bSession) is null or { ProcessCount: 0 });
+                        Console.WriteLine($"Hibernate Fleet: {beforeFleet?.ProcessCount} owned processes, {beforeFleet?.WorkingSet} bytes to zero; unmanaged fixture remained active");
+                    }
+                    finally
+                    {
+                        File.WriteAllText(Path.Combine(unmanagedDir, "exit"), "done");
+                        control.WaitForExit(5000);
+                        sessions.Recover();
+                    }
                 }
                 finally
                 {
@@ -462,6 +676,34 @@ internal static class Program
         {
             try { work(); pass++; Console.WriteLine($"PASS {name}"); }
             catch (Exception e) { fail++; Console.Error.WriteLine($"FAIL {name}: {e}"); }
+        }
+    }
+
+    private static int RunQuotaFixture(string home)
+    {
+        var mode = File.ReadAllText(Path.Combine(home, "quota-mode.txt"));
+        if (!RequestIs("initialize")) return 1;
+        Console.WriteLine("""{"id":1,"result":{}}""");
+        if (!RequestIs("initialized") || !RequestIs("account/read")) return 1;
+        if (mode == "signed-out")
+        {
+            Console.WriteLine("""{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}""");
+            return 0;
+        }
+        Console.WriteLine("""{"id":2,"result":{"account":{"type":"chatgpt","email":"quota-wire@example.invalid","planType":"business"}}}""");
+        if (!RequestIs("account/rateLimits/read")) return 1;
+        Console.WriteLine(mode switch
+        {
+            "expired" => """{"id":3,"error":{"code":-32603,"data":{"status":401}}}""",
+            "empty" => """{"id":3,"result":{"rateLimitsByLimitId":{}}}""",
+            _ => """{"id":3,"result":{"rateLimitsByLimitId":{"fixture":{"primary":{"usedPercent":37,"windowDurationMins":75,"resetsAt":4102444800}}}}}"""
+        });
+        return 0;
+
+        static bool RequestIs(string method)
+        {
+            using var frame = JsonDocument.Parse(Console.ReadLine() ?? "{}");
+            return frame.RootElement.TryGetProperty("method", out var name) && name.GetString() == method;
         }
     }
 

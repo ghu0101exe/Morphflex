@@ -12,6 +12,7 @@ public sealed class RegistryStore
         Paths = paths;
         paths.DirectoryAt("data");
         using var db = Open();
+        if (db.Query("PRAGMA user_version;").Single() == "1") return;
         db.Transaction(() =>
         {
             var schema = db.Query("PRAGMA user_version;").Single();
@@ -62,6 +63,23 @@ public sealed class RegistryStore
         using var db = Open();
         return Read<Seat>(db, "SELECT json FROM seats WHERE id=?", Id(id)).SingleOrDefault();
     }
+
+    public void CreateAccount(Account account) => Paths.Locked(() =>
+    {
+        using var db = Open();
+        if (account.Id == Guid.Empty || account.State != AccountState.Unverified || account.Observed.HasValue ||
+            account.Subject is not null || account.Evidence is not null ||
+            !Adapters.Providers.Any(x => x.Id == account.Provider))
+            throw new InputException("A local account record must start with an unverified identity and a supported provider.");
+        db.Transaction(() =>
+        {
+            if (db.Query("SELECT id FROM accounts WHERE id=?", Id(account.Id)).Count > 0)
+                throw new InputException("An account already uses this identity.");
+            SaveAccount(db, account);
+            return 0;
+        });
+        return 0;
+    });
 
     public IReadOnlyList<Session> Active()
     {
@@ -132,6 +150,8 @@ public sealed class RegistryStore
     {
         var seat = Seat(id) ?? throw new InputException("Seat not found.");
         if (Active(id) is not null) throw new InputException("Close the active session before deleting its local profile.");
+        if (seat.AccountId is { } account && new QuotaRefreshGate(Paths).IsPending(account))
+            throw new InputException("Wait for quota refresh to finish before deleting this profile.");
         var source = Paths.At("seats", Id(id));
         if (!Directory.Exists(source)) return 0;
         var pending = new Stack<string>();

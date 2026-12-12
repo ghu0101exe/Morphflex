@@ -17,7 +17,7 @@ internal sealed class SeatCard : INotifyPropertyChanged
 {
     private bool selected;
     public SeatCard(Seat seat, Account? account, AdapterInfo? adapter, Session? last, QuotaBucket[] quotas, Settings settings,
-        bool duplicate, bool isLinked, bool selected, Action selectionChanged)
+        string? duplicate, bool isLinked, bool selected, Action selectionChanged)
     {
         Seat = seat;
         Account = account;
@@ -32,17 +32,17 @@ internal sealed class SeatCard : INotifyPropertyChanged
         var provider = Morphflex.Platform.Adapters.Providers.FirstOrDefault(x => x.Id == seat.Provider)?.Name;
         ProviderLine = string.Join(" · ", new[] { account?.DisplayName ?? seat.Name, provider, account?.Subscription }.Where(x => x is not null));
         var health = seat.Authentication?.State ?? AccountState.Unverified;
-        var session = IsActive ? Localization.Get(last!.State.ToString()) : Localization.Get("Ready");
+        var session = IsActive ? Localization.Get(last!.State.ToString()) : Localization.Get(Launchable ? "Standby" : "Unavailable");
         StateLine = string.Join(" · ", new[] { session, Localization.Get(health.ToString()),
             seat.Authentication?.IdentityMismatch == true ? Localization.Get("identity-changed") :
-            duplicate ? Localization.Get("Duplicate") : isLinked ? Localization.Get("Linked") : null }.Where(x => x is not null));
-        StateBrush = duplicate || seat.Authentication?.IdentityMismatch == true ? Tone("Warning") : IsActive ? Tone("Healthy") : Tone("Secondary");
+            duplicate is not null ? Localization.Get(duplicate) : isLinked ? Localization.Get("Linked") : null }.Where(x => x is not null));
+        StateBrush = duplicate is not null || seat.Authentication?.IdentityMismatch == true ? Tone("Warning") : IsActive ? Tone("Healthy") : Tone("Secondary");
         SelectionLabel = Localization.Get("Select") + " " + seat.Alias;
         LastSession = last is null ? Localization.Get("NoSession") : Localization.Get("LastSession") + " " + last.Started.LocalDateTime.ToString("g");
         var now = DateTimeOffset.Now;
         QuotaCaption = quotas.Length == 0 ? Localization.Get("QuotaUnknown") :
             Localization.Get("Observed") + " " + quotas.Max(x => x.Observed).LocalDateTime.ToString("g") +
-            (quotas.Any(x => x.IsStale(now)) ? " · " + Localization.Get("Stale") : "");
+            (quotas.Any(x => x.IsStale(now, seat.Authentication)) ? " · " + Localization.Get("Stale") : "");
         Buckets = quotas.OrderByDescending(x => x.Observed).Take(2).Select(bucket =>
         {
             var value = settings.ShowUsed ? bucket.Used : bucket.Remaining;

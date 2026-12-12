@@ -1,5 +1,16 @@
 # Project status
 
+## v0.2.0-alpha.2 Developer A evaluation
+
+The Windows 10 x64 package is `artifacts/release/0.2.0-alpha.2-20261212T085620164Z`. Open `Morphflex-win-x64/Morphflex.exe` in that directory, or extract its portable ZIP. The package includes Launcher Mode, the on-demand Core Bridge, the original logo, and the first-launch checklist. Alpha.1 remains available in its original directory.
+
+- New account and seat setup, separate browser and Codex CLI environments, native Codex sign-in entry points, manual and official quota observation, and per-session close review are available in the dashboard. Shared assets include versioned prompts, rules, skills, and reviewed HTTPS MCP mapping for Codex CLI.
+- The x64 .NET 10.0.405 build completed with zero warnings and errors. The basic suite passed 21 checks. Fresh ZIP extraction passed 20 payload hashes, seven dashboard UI checks, all 24 Windows system checks, and all 22 checks in the extracted bridge run. Browser lifecycle evidence includes verified individual close and Hibernate Fleet with an unmatched process left running.
+- The installed Codex App Server confirmed schema and signed-out behavior from an empty fixture home. Two independent CLI fixture seats kept their own state and project paths across dashboard restarts. Real sign-in and authenticated quota require the authorized operator. The [acceptance report](testing/ACCEPTANCE_REPORT.md) records each boundary.
+- WPF remains the dashboard for this evaluation. The fresh-runtime sample improved, while the warm startup and working set remain above target. See the [performance measurements](testing/PERFORMANCE_REPORT.md). The production Tray Agent, flyout, appearance and Taskbar work, and Windows 11 acceptance remain with Developer B and integrated testing.
+
+## v0.1.0 history
+
 Phase 10 produced an unsigned evaluation release. MORPHFLEX 0.1.0 has a working dashboard and portable launcher, private SQLite registry, per-seat browser and CLI directories, owned Windows sessions, an explicit quota refresh workflow, manual observations, versioned shared assets, and English and Vietnamese localization.
 
 - Architecture uses C#, .NET 10, WPF, OS SQLite, and documented Windows job and Shell Link APIs. See [ADR 0001](adr/0001-windows-stack.md) and the [security model](security/SECURITY_MODEL.md).

@@ -26,7 +26,13 @@ public sealed class QuotaService(RegistryStore store, Adapters adapters)
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            var plan = adapters.Plan(seat, telemetry: true);
+            var plan = store.Paths.Locked(() =>
+            {
+                var current = store.Seat(seat.Id);
+                return current is { Adapter: "codex-cli", Archived: false } && current.AccountId == account.Id
+                    ? adapters.Plan(current, telemetry: true) : null;
+            }, timeout.Token);
+            if (plan is null) return "quota-unavailable";
             var info = new ProcessStartInfo(plan.Executable)
             {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = plan.WorkingDirectory,
@@ -47,10 +53,19 @@ public sealed class QuotaService(RegistryStore store, Adapters adapters)
                 await ReadReply(reader, 1, timeout.Token);
                 await Send(server, """{"method":"initialized"}""", timeout.Token);
                 await Send(server, """{"id":2,"method":"account/read","params":{"refreshToken":false}}""", timeout.Token);
-                var data = await ReadReply(reader, 2, timeout.Token);
+                JsonElement data;
+                try { data = await ReadReply(reader, 2, timeout.Token); }
+                catch (ProviderReauthenticationException)
+                {
+                    return RecordReauthentication(seat, account);
+                }
                 var observed = DateTimeOffset.UtcNow;
                 var current = ParseAccount(account, data, observed);
-                if (current is null) return "quota-unavailable";
+                if (current is null)
+                {
+                    store.SaveObservations(seat.Id, account.Id, new(AccountState.Unavailable, observed, "Codex App Server"));
+                    return "quota-unavailable";
+                }
                 if (IdentityChanged(account, current))
                 {
                     store.SaveObservations(seat.Id, account.Id, new(AccountState.Unverified, observed, "Codex App Server", true));
@@ -63,14 +78,23 @@ public sealed class QuotaService(RegistryStore store, Adapters adapters)
                     return "provider-signed-out";
                 }
 
-                await Send(server, """{"id":3,"method":"account/rateLimits/read","params":null}""", timeout.Token);
                 IReadOnlyList<QuotaBucket> quotas;
-                try { quotas = ParseQuotas(current.Id, await ReadReply(reader, 3, timeout.Token), observed); }
-                catch (InputException)
+                try
+                {
+                    await Send(server, """{"id":3,"method":"account/rateLimits/read"}""", timeout.Token);
+                    quotas = ParseQuotas(current.Id, await ReadReply(reader, 3, timeout.Token), observed);
+                }
+                catch (ProviderReauthenticationException)
+                {
+                    return RecordReauthentication(seat, account);
+                }
+                catch (Exception e) when (!cancellation.IsCancellationRequested && e is
+                    (InputException or IOException or JsonException or OperationCanceledException))
                 {
                     return store.SaveObservations(seat.Id, account.Id, auth, current) ? "quota-unavailable" : "identity-changed";
                 }
-                if (!store.SaveObservations(seat.Id, account.Id, auth, current, quotas)) return "identity-changed";
+                if (!store.SaveObservations(seat.Id, account.Id, auth, current, quotas.Count > 0 ? quotas : null))
+                    return "identity-changed";
                 store.Audit("codex-probe-complete");
                 return quotas.Count == 0 ? "quota-unavailable" : "quota-refreshed";
             }
@@ -92,9 +116,30 @@ public sealed class QuotaService(RegistryStore store, Adapters adapters)
             (InputException or System.ComponentModel.Win32Exception or InvalidOperationException or IOException or JsonException or OperationCanceledException))
         {
             store.Audit("codex-probe-unavailable");
+            store.SaveObservations(seat.Id, account.Id, new(AccountState.Unavailable, DateTimeOffset.UtcNow, "Codex App Server"));
             return "quota-unavailable";
         }
     }
+
+    private string RecordReauthentication(Seat seat, Account account)
+    {
+        store.SaveObservations(seat.Id, account.Id, new(AccountState.ReauthenticationRequired,
+            DateTimeOffset.UtcNow, "Codex App Server"));
+        store.Audit("codex-probe-auth-required");
+        return "reauthentication-required";
+    }
+
+    public static bool RequiresReauthentication(JsonElement error)
+    {
+        if (error.ValueKind != JsonValueKind.Object) return false;
+        if (error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.Number &&
+            code.TryGetInt32(out int status) && status == 401) return true;
+        return error.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty("status", out var http) && http.ValueKind == JsonValueKind.Number &&
+            http.TryGetInt32(out status) && status == 401;
+    }
+
+    private sealed class ProviderReauthenticationException : Exception;
 
     private static bool IdentityChanged(Account current, Account observed) =>
         observed.State == AccountState.Authenticated &&
@@ -113,7 +158,7 @@ public sealed class QuotaService(RegistryStore store, Adapters adapters)
         return account with
         {
             Email = String(info, "email"), Subject = String(result, "userId"),
-            Subscription = String(info, "planType"), State = AccountState.Authenticated,
+            Subscription = String(info, "planType") ?? account.Subscription, State = AccountState.Authenticated,
             Evidence = "Codex App Server", Observed = observed
         };
     }
@@ -171,6 +216,8 @@ public sealed class QuotaService(RegistryStore store, Adapters adapters)
                 !incoming.TryGetInt32(out int value) || value != id) continue;
             if (root.TryGetProperty("result", out var answer) && answer.ValueKind == JsonValueKind.Object)
                 return answer.Clone();
+            if (root.TryGetProperty("error", out var error) && RequiresReauthentication(error))
+                throw new ProviderReauthenticationException();
             throw new InputException("The provider did not return the requested capability.");
         }
         throw new InputException("No matching provider response was received.");

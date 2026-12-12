@@ -6,7 +6,8 @@ using Morphflex.Core;
 
 namespace Morphflex.Platform;
 
-public sealed record DeploymentPreview(Guid SeatId, Guid AssetId, int Version, string Path, string Sha256, string? ExistingSha256, bool Conflict);
+public sealed record DeploymentPreview(Guid SeatId, Guid AssetId, int Version, string Path, string Sha256,
+    string? ExistingSha256, bool Conflict, string? ConnectedService = null);
 public sealed record DeploymentRecord(DeploymentPreview Preview, DateTimeOffset Timestamp);
 public sealed record SeatBlueprint(string Alias, string Name, string Provider, string Adapter, string Badge, string BadgeColor);
 public sealed record MetadataBackup(int Schema, IReadOnlyList<SeatBlueprint> Seats, Settings Settings);
@@ -78,14 +79,18 @@ public sealed class SharedAssets(RegistryStore store)
 
     public void Export(SharedAsset asset, string path) => RuntimePaths.Atomic(path, Utf8.GetBytes(asset.Body), overwrite: false);
 
-    public DeploymentPreview Preview(SharedAsset asset, Seat seat)
+    public DeploymentPreview Preview(SharedAsset asset, Seat seat) => BuildDeployment(asset, seat).Preview;
+
+    private (DeploymentPreview Preview, byte[] Content) BuildDeployment(SharedAsset asset, Seat seat)
     {
-        if (asset.Kind == AssetKind.Mcp)
-            throw new InputException("MCP JSON is available for review and export. Enabling servers is handled by your provider.");
         if (asset.Adapters.Length != 0 && !asset.Adapters.Contains(seat.Adapter))
             throw new InputException("This asset is not marked compatible with the seat.");
         if (asset.Kind is AssetKind.Rules or AssetKind.Skills && seat.Adapter != "codex-cli")
             throw new InputException("Direct rules and skills deployment is available for Codex CLI.");
+        var body = Utf8.GetBytes(asset.Body);
+        if (!StringComparer.Ordinal.Equals(asset.Sha256, Hash(body))) throw new InputException("Asset checksum verification failed.");
+        if (asset.Kind == AssetKind.Mcp)
+            return BuildMcpDeployment(asset, seat);
         var path = asset.Kind switch
         {
             AssetKind.Rules => Path.Combine(store.Paths.SeatDirectory(seat.Id, "home"), "AGENTS.md"),
@@ -94,21 +99,74 @@ public sealed class SharedAssets(RegistryStore store)
         };
         var old = ExistingHash(path);
         var last = Journal(seat.Id, asset.Id);
-        var hash = Hash(Utf8.GetBytes(asset.Body));
-        if (!StringComparer.Ordinal.Equals(asset.Sha256, hash)) throw new InputException("Asset checksum verification failed.");
-        return new(seat.Id, asset.Id, asset.Version, path, hash, old,
-            old is not null && (last is null || (old != last.Preview.Sha256 && old != last.Preview.ExistingSha256)));
+        return (new(seat.Id, asset.Id, asset.Version, path, asset.Sha256, old,
+            old is not null && (last is null || (old != last.Preview.Sha256 && old != last.Preview.ExistingSha256))), body);
     }
 
-    public void Deploy(DeploymentPreview approved) => store.Paths.Locked(() =>
+    private (DeploymentPreview Preview, byte[] Content) BuildMcpDeployment(SharedAsset asset, Seat seat)
+    {
+        if (seat.Adapter != "codex-cli")
+            throw new InputException("Managed HTTPS MCP deployment is available for Codex CLI seats.");
+        using var json = JsonDocument.Parse(asset.Body, new JsonDocumentOptions { MaxDepth = 24 });
+        var root = json.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("mcpServers", out var servers) ||
+            servers.ValueKind != JsonValueKind.Object)
+            throw new InputException("Use an MCP JSON object with a single HTTPS server.");
+        var endpoints = servers.EnumerateObject().Take(2).ToArray();
+        if (endpoints.Length != 1 || endpoints[0].Value.ValueKind != JsonValueKind.Object)
+            throw new InputException("Deploy one HTTP server per asset. Other MCP formats are available for export.");
+        var fields = endpoints[0].Value.EnumerateObject().ToArray();
+        if (fields.Length is < 1 or > 2 || fields.Select(x => x.Name).Distinct().Count() != fields.Length ||
+            fields.Any(x => x.Name is not ("url" or "type") ||
+                (x.Name == "type" && (x.Value.ValueKind != JsonValueKind.String || x.Value.GetString() != "http"))) ||
+            !endpoints[0].Value.TryGetProperty("url", out var url) || url.ValueKind != JsonValueKind.String)
+            throw new InputException("Use an HTTPS URL without commands, headers, or credentials.");
+        var endpoint = Rules.Https(url.GetString()!).AbsoluteUri;
+        if (endpoint.Contains('\'')) throw new InputException("The endpoint URL must escape apostrophes.");
+
+        var path = Path.Combine(store.Paths.SeatDirectory(seat.Id, "home"), "config.toml");
+        RuntimePaths.Inspect(path);
+        byte[]? existing = File.Exists(path) ? ReadBounded(path) : null;
+        var old = existing is null ? null : Hash(existing);
+        var previous = Journal(seat.Id, asset.Id);
+        string original;
+        try { original = existing is null ? "" : Utf8.GetString(existing); }
+        catch (DecoderFallbackException) { throw new InputException("The existing Codex configuration is not valid UTF-8."); }
+        string start = $"\n# MORPHFLEX MCP {asset.Id:N}\n";
+        string end = $"# END MORPHFLEX MCP {asset.Id:N}\n";
+        bool conflict = previous is not null && old != previous.Preview.Sha256 && old != previous.Preview.ExistingSha256;
+        if (!conflict && previous is not null && old == previous.Preview.Sha256)
+        {
+            int begin = original.IndexOf(start, StringComparison.Ordinal);
+            if (begin < 0 || !original.EndsWith(end, StringComparison.Ordinal)) conflict = true;
+            else original = original[..begin];
+        }
+        else if (!conflict)
+        {
+            conflict = original.Contains("mcp_servers", StringComparison.OrdinalIgnoreCase) ||
+                original.Contains("MORPHFLEX MCP", StringComparison.Ordinal) ||
+                original.Contains("\"\"\"", StringComparison.Ordinal) ||
+                original.Contains("'''", StringComparison.Ordinal);
+        }
+        string block = $"[mcp_servers.morphflex_{asset.Id:N}]\nurl = '{endpoint}'\n" +
+            "enabled = true\ndefault_tools_approval_mode = 'prompt'\n";
+        var proposed = Utf8.GetBytes(original + start + block + end);
+        if (proposed.Length > MaxBody) throw new InputException("The planned Codex configuration is too large.");
+        return (new(seat.Id, asset.Id, asset.Version, path, Hash(proposed), old, conflict, endpoint), proposed);
+    }
+
+    public void Deploy(DeploymentPreview approved, bool authorizeConnection = false) => store.Paths.Locked(() =>
     {
         var asset = store.AssetVersions(approved.AssetId).FirstOrDefault(x => x.Version == approved.Version) ??
             throw new InputException("Asset version is unavailable.");
         var seat = store.Seat(approved.SeatId) ?? throw new InputException("Seat is unavailable.");
         if (store.Active(seat.Id) is not null) throw new InputException("Close the seat before deploying shared assets.");
-        var preview = Preview(asset, seat);
+        var (preview, content) = BuildDeployment(asset, seat);
         if (preview != approved || preview.Conflict)
             throw new InputException("The target changed or has independent content. Review the preview again.");
+        if (preview.ConnectedService is not null && !authorizeConnection)
+            throw new InputException("Authorize the previewed MCP endpoint before enabling it.");
+        if (preview.ExistingSha256 == preview.Sha256) return 0;
         var backup = BackupDirectory(seat.Id, asset.Id);
         if (preview.ExistingSha256 is { } existing)
         {
@@ -116,8 +174,12 @@ public sealed class SharedAssets(RegistryStore store)
             if (!File.Exists(saved)) RuntimePaths.Atomic(saved, ReadBounded(preview.Path), overwrite: false);
             if (ExistingHash(saved) != existing) throw new InputException("Backup checksum verification failed.");
         }
+        if (!StringComparer.Ordinal.Equals(ExistingHash(preview.Path), preview.ExistingSha256))
+            throw new InputException("The target changed during deployment.");
         RuntimePaths.WriteJson(Path.Combine(backup, "deployment.json"), new DeploymentRecord(preview, DateTimeOffset.UtcNow));
-        RuntimePaths.Atomic(preview.Path, Utf8.GetBytes(asset.Body));
+        RuntimePaths.Atomic(preview.Path, content);
+        if (!StringComparer.Ordinal.Equals(ExistingHash(preview.Path), preview.Sha256))
+            throw new InputException("The deployed file could not be verified.");
         store.Audit("asset-deployed");
         return 0;
     });

@@ -26,8 +26,8 @@ public sealed class TrayFleetService(RegistryStore store, Adapters adapters)
             cancellation.ThrowIfCancellationRequested();
             var account = seat.AccountId is { } id ? accounts.GetValueOrDefault(id) : null;
             var readings = account is null ? [] : buckets[account.Id].OrderByDescending(x => x.Observed).ToArray();
-            if (readings.Any(x => !x.IsStale(now) && x.Remaining.HasValue)) known++;
-            if (readings.Any(x => !x.IsStale(now) && x.Remaining is <= 20m)) low++;
+            if (readings.Any(x => !x.IsStale(now, seat.Authentication) && x.Remaining.HasValue)) known++;
+            if (readings.Any(x => !x.IsStale(now, seat.Authentication) && x.Remaining is <= 20m)) low++;
             bool refreshPending = false;
             if (account is not null && !pending.TryGetValue(account.Id, out refreshPending))
             {
@@ -41,7 +41,8 @@ public sealed class TrayFleetService(RegistryStore store, Adapters adapters)
                 providers.GetValueOrDefault(seat.Provider, "Custom"), SafeLabel(account?.Subscription),
                 State(session), refreshPending, seat.Authentication?.IdentityMismatch == true,
                 readings.Take(MaxBucketsPerSeat).Select(x => new TrayQuota(SafeLabel(x.Product) ?? "Quota",
-                    SafeLabel(x.Window) ?? "Window", x.Remaining, x.Reset, x.Observed, x.Source, x.IsStale(now))).ToArray(),
+                    SafeLabel(x.Window) ?? "Window", x.Remaining, x.Reset, x.Observed, x.Source,
+                    x.IsStale(now, seat.Authentication))).ToArray(),
                 Math.Max(0, readings.Length - MaxBucketsPerSeat), session?.Id));
         }
 

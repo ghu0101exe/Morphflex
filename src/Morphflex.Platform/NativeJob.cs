@@ -208,6 +208,21 @@ internal static class NativeJob
         return target ?? new("no-owned-window");
     }
 
+    public static bool TryActivate(TrayActivationTarget target)
+    {
+        if (target.Status != "available" || target.ProcessId is not { } pid ||
+            !long.TryParse(target.WindowHandle, NumberStyles.None, CultureInfo.InvariantCulture, out long hwnd) ||
+            !long.TryParse(target.ProcessStartFileTime, NumberStyles.None, CultureInfo.InvariantCulture, out long created))
+            return false;
+        using var process = OpenProcess(QueryProcess, false, pid);
+        if (process.IsInvalid || !GetProcessTimes(process, out long actual, out long exited, out _, out _) ||
+            exited != 0 || actual != created) return false;
+        var window = new IntPtr(hwnd);
+        if (GetWindowThreadProcessId(window, out int owner) == 0 || owner != pid) return false;
+        if (IsIconic(window)) ShowWindowAsync(window, 9);
+        return SetForegroundWindow(window);
+    }
+
     private static void VisitVisibleWindows(Handle job, Func<IntPtr, int, Handle, bool> visit)
     {
         var ids = Members(job).ToHashSet();
@@ -262,6 +277,9 @@ internal static class NativeJob
     [DllImport("kernel32", SetLastError=true)] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("user32")] private static extern bool EnumWindows(WindowCallback callback, IntPtr param);
     [DllImport("user32")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32")] private static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32", CharSet=CharSet.Unicode)] private static extern bool PostMessage(IntPtr window, uint msg, IntPtr wparam, IntPtr lparam);
 }

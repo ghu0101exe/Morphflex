@@ -5,15 +5,23 @@ namespace Morphflex.Platform;
 
 public sealed class SessionService(RegistryStore store, Adapters adapters)
 {
-    public Session Launch(Guid seatId, CancellationToken token = default) => store.Paths.Locked(() =>
+    public Session Launch(Guid seatId, CancellationToken token = default) => LaunchCore(seatId, null, token);
+
+    public Session SignInCodex(Guid seatId, bool deviceCode, CancellationToken token = default) =>
+        LaunchCore(seatId, deviceCode, token);
+
+    private Session LaunchCore(Guid seatId, bool? signInDeviceCode, CancellationToken token) => store.Paths.Locked(() =>
     {
         var seat = store.Seat(seatId) ?? throw new InputException("Seat not found.");
         if (seat.Archived) throw new InputException("Restore the archived seat before launching.");
         if (store.Active(seatId) is { } existing && Reconcile(existing).State is SessionState.Running or SessionState.Stopping or SessionState.Unknown)
+        {
+            if (signInDeviceCode.HasValue) throw new InputException("Close the seat terminal before opening a Codex sign-in session.");
             return store.Active(seatId)!;
+        }
 
         token.ThrowIfCancellationRequested();
-        var plan = adapters.Plan(seat);
+        var plan = signInDeviceCode is { } deviceCode ? adapters.PlanCodexSignIn(seat, deviceCode) : adapters.Plan(seat);
         var id = Guid.NewGuid();
         var session = new Session(id, seatId, seat.Adapter, plan.WorkingDirectory, SessionState.Launching,
             store.Paths.JobName(id), plan.Executable, null, null, DateTimeOffset.UtcNow);
@@ -87,6 +95,8 @@ public sealed class SessionService(RegistryStore store, Adapters adapters)
         }
         catch (Exception e) when (e is Win32Exception or InputException) { return null; }
     }
+
+    public static bool TryActivate(TrayActivationTarget target) => NativeJob.TryActivate(target);
 
     public TrayActivationTarget FindActivationTarget(Guid seatId, Guid sessionId, CancellationToken token = default) =>
         store.Paths.Locked(() =>

@@ -111,6 +111,19 @@ public sealed class Adapters(RuntimePaths paths)
         return new(executable, work, seat.Arguments, environment, info.Capabilities.HasFlag(Capability.Cli));
     }
 
+    public LaunchPlan PlanCodexSignIn(Seat seat, bool deviceCode)
+    {
+        if (seat.Adapter != "codex-cli") throw new InputException("Sign in using the seat application.");
+        var plan = Plan(seat, telemetry: true);
+        return plan with
+        {
+            Arguments = deviceCode
+                ? ["-c", "cli_auth_credentials_store=\"file\"", "login", "--device-auth"]
+                : ["-c", "cli_auth_credentials_store=\"file\"", "login"],
+            NewConsole = true
+        };
+    }
+
     private static Dictionary<string,string> ChildEnvironment()
     {
         var environment = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
