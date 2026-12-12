@@ -23,6 +23,22 @@ Send a four-byte little-endian unsigned payload length and that many UTF-8 JSON 
 
 The operation deadline is 65 seconds, then the response write has up to 5 seconds. Use a bounded parent watchdog and surface missing/truncated frames or a nonzero process exit as an unavailable bridge. Invalid argv exits with 64 and write failure can exit with 1. Keep the child alive while reading the response; cleaning up a hung bridge applies only to the child process the caller launched. Do not terminate managed AI providers from the Tray client. On a timeout, query a new snapshot before retrying an action because a batch may already have applied some entries.
 
+## Native Tray client
+
+The x64 project in `src/Morphflex.TrayAgent` builds a static library for the Tray host. Add a project reference when creating the host and link `runtimeobject.lib` and `ole32.lib`. Build the native targets with Visual Studio MSBuild. The managed solution uses `dotnet build Morphflex.sln -c Release`.
+
+- Construct `morphflex::tray::BridgeClient` with the dashboard's absolute runtime root. Use the typed request structs in `BridgeClient.h` for all six operations. `Submit` accepts one request at a time and returns immediately. Move the reply to the UI thread through the host message loop. Keep completion callbacks short and release the client outside its callback.
+- `ReadCache` returns the last validated UTF-8 snapshot and its stale flag. On a successful preference change that enables privacy, or a timeout while applying it, the client discards the cache so older account labels cannot reappear.
+- The client uses a 72-second parent watchdog by default. On timeout or shutdown it cancels local pipe I/O and stops only the launched Bridge process after checking job membership. A timed-out refresh, hibernate or preference update returns `SnapshotRequired` on subsequent mutations until a valid snapshot is fetched. The host owns the decision to retry.
+
+Run the native smoke suite with PowerShell 7, MSVC x64 and the Windows SDK after [publishing the pinned bridge](../handoff/DEVELOPER-B-ONBOARDING.md#use-the-pinned-bridge).
+
+```powershell
+.\scripts\Test-NativeTrayClient.ps1 -BridgeExecutable .\.tooling\tray-bridge-v1\Morphflex.TrayBridge.exe
+```
+
+The script stages the test host beside the real Bridge, a synthetic Bridge and an empty application directory in separate fixture folders. It verifies all six operations, cached snapshot behavior, malformed and fragmented frames, explicit handle inheritance, the watchdog and cancellation on shutdown.
+
 ## Snapshot and preferences
 
 ```json
