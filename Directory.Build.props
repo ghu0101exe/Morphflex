@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <MorphflexTargetFramework Condition="'$(MorphflexTargetFramework)' == ''">net10.0-windows</MorphflexTargetFramework>
+    <TargetFramework>$(MorphflexTargetFramework)</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>0.1.0</Version>
+    <Company>MORPHFLEX</Company>
+    <Product>MORPHFLEX</Product>
+  </PropertyGroup>
+</Project>
