@@ -10,6 +10,8 @@ The collaboration foundation joins the original GitHub project history and the v
 
 The feature branches start at the foundation merge. Each developer commits to their assigned feature branch. Use the repository's existing Windows 10/11 x64 and .NET 10 build instructions. Keep test runtime roots, fixture profiles, and release outputs outside tracked paths. See [AGENTS.md](../AGENTS.md) and the [security audit](security/SECURITY_AUDIT.md).
 
+For v0.2.0, use the [native fleet requirements](requirements/V0.2-NATIVE-FLEET.md), [backlog and source ownership](BACKLOG.md), [shared tray protocol](architecture/TRAY_PROTOCOL.md), and [acceptance matrix](testing/V0.2-TRAY-ACCEPTANCE.md). The [Developer A](handoff/DEVELOPER-A.md) and [Developer B](handoff/DEVELOPER-B.md) packages cover their branch-specific responsibilities.
+
 ## Developer B
 
 ```powershell

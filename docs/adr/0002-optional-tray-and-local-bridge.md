@@ -1,0 +1,11 @@
+# 0002. Optional native tray and on-demand local bridge
+
+The WPF dashboard and existing launcher retain their current roles. A resident Shell client is independent of the dashboard. The dashboard process exits in Tray Mode. The resident candidate is a Win32 x64 executable using the installed Windows SDK and compiler. The managed Win32 baseline previously exceeded the 10 MB tray target with a window alone. A native prototype must be measured before claiming compliance for either the candidate or a completed tray.
+
+The tray uses a short-lived `Morphflex.TrayBridge.exe` for each requested operation. The bridge is .NET 10 and uses the same runtime ownership, SQLite, quota, session, and job services as the dashboard. Prefer inherited anonymous standard I/O pipes with an explicit process handle list. There is no listening endpoint, separate authentication layer, permanent helper, network poller, or credential transfer. Cache state remains in SQLite and countdowns are computed in the UI.
+
+A snapshot is demand-driven. The tray can keep its last sanitized snapshot in memory and refresh it on UI interaction. Tooltip text may use that snapshot without launching a process at hover time. Keep OS event handling and pin / relaunch behavior in the Shell client. Any future notification architecture must preserve current-user privacy and avoid requiring a resident managed service.
+
+The existing release keeps its Shell Link IDs. Actual window identity remains a distinct capability. Use documented AppUserModelID support with provider-specific evidence. Retain explicit fallback for third-party applications that do not support an independently identifiable running window.
+
+References: [Shell notification icon](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw), [icon rectangle](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyicongetrect), [taskbar recreation](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar), [application identities](https://learn.microsoft.com/en-us/windows/win32/shell/appids), [anonymous pipes](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations), [handle lists](https://learn.microsoft.com/en-us/windows/win32/procthread/creating-processes).

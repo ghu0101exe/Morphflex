@@ -15,3 +15,7 @@ The database is the canonical source of seat, account, quota, session, and asset
 Account identity and seat authentication observations remain separate. A signed-out seat leaves the shared account's historical quota intact. User-entered and provider observations retain their source and timestamp with nullable values. Usage data is refreshed only on request.
 
 Runtime storage is outside version control. The root defaults to `D:\Morphflex\runtime` and accepts a CLI or environment override. Each seat, the registry, deployment journals and backups, and audit logs are stored below this root.
+
+## v0.2.0 native fleet controls
+
+Keep the full WPF dashboard and independent launcher. The optional resident Tray Agent owns only Windows notification-area, flyout and lifecycle behavior. When it needs application state or an explicitly requested operation, it starts the transient .NET Tray Bridge over private anonymous pipes. The bridge shares the registry, quota, and owned session boundaries with the dashboard. A dashboard process does not remain resident for Tray Mode. See [ADR 0002](../adr/0002-optional-tray-and-local-bridge.md) and the [shared contract](TRAY_PROTOCOL.md).
